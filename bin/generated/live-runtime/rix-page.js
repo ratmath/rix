@@ -84806,7 +84806,9 @@ ${indented.join(`,
   }
 
   // src/runtime/system-manifest.js
-  function memberDescriptor(name, value) {
+  var MAX_MEMBER_DEPTH = 4;
+  var OPEN_MEMBERS = "open";
+  function memberDescriptor(name, value, depth = 0) {
     const callableKinds = new Set([
       "method_builtin",
       "lambda",
@@ -84818,10 +84820,10 @@ ${indented.join(`,
     return {
       kind: callableKinds.has(value?.type) ? "function" : "value",
       displayName: value?.name || name,
-      members: null
+      members: value?.type !== "map" ? null : value.openSystemMembers === true ? OPEN_MEMBERS : depth < MAX_MEMBER_DEPTH ? valueMembers(value, depth + 1) : OPEN_MEMBERS
     };
   }
-  function valueMembers(value) {
+  function valueMembers(value, depth = 0) {
     const extension = value?._ext instanceof Map ? value._ext : new Map;
     const prototype = getBuiltinProto(value)?.entries instanceof Map ? getBuiltinProto(value).entries : new Map;
     if (extension.size === 0 && prototype.size === 0)
@@ -84830,7 +84832,7 @@ ${indented.join(`,
     for (const [name, member] of [...prototype, ...extension]) {
       if (String(name).startsWith("_"))
         continue;
-      const descriptor = memberDescriptor(name, member);
+      const descriptor = memberDescriptor(name, member, depth);
       members.set(normalizeCapabilityName(descriptor.displayName), descriptor);
     }
     return members;
@@ -84855,6 +84857,8 @@ ${indented.join(`,
       resolveMember(parent, name) {
         if (!parent?.members)
           return { state: "not-object", parent };
+        if (parent.members === OPEN_MEMBERS)
+          return { state: "open", parent };
         const member = parent.members.get(normalizeCapabilityName(name));
         return member ? { state: "resolved", member } : { state: "unknown-member", parent };
       }
@@ -87255,6 +87259,12 @@ ${indented.join(`,
     const extension = new Map;
     for (const name of metadata.exports) {
       const displayName = String(name);
+      if (/^[a-z]/.test(displayName)) {
+        const collection = { type: "map", entries: new Map, _ext: new Map, openSystemMembers: true };
+        entries.set(displayName, collection);
+        extension.set(displayName, collection);
+        continue;
+      }
       const method = {
         type: "method_builtin",
         name: displayName,

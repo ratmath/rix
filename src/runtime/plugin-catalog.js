@@ -192,6 +192,15 @@ function descriptorValue(metadata) {
     const extension = new Map();
     for (const name of metadata.exports) {
         const displayName = String(name);
+        if (/^[a-z]/.test(displayName)) {
+            // A lowercase export is a value: a collection the plugin mounts
+            // inside its namespace (`.shelf.linalg`). Its members are known
+            // only once the plugin loads, so the parser leaves the path open.
+            const collection = { type: "map", entries: new Map(), _ext: new Map(), openSystemMembers: true };
+            entries.set(displayName, collection);
+            extension.set(displayName, collection);
+            continue;
+        }
         const method = {
             type: "method_builtin",
             name: displayName,
