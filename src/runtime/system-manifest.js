@@ -11,7 +11,13 @@
 import { normalizeCapabilityName } from "./system-context.js";
 import { getBuiltinProto } from "./methods.js";
 
-function memberDescriptor(name, value) {
+/** How deep a path such as `.shelf.linalg.Det` may go through nested system objects. */
+const MAX_MEMBER_DEPTH = 4;
+
+/** Marks a member whose own members are not known yet: an unloaded plugin's collection. */
+export const OPEN_MEMBERS = "open";
+
+function memberDescriptor(name, value, depth = 0) {
     const callableKinds = new Set([
         "method_builtin",
         "lambda",
@@ -23,11 +29,15 @@ function memberDescriptor(name, value) {
     return {
         kind: callableKinds.has(value?.type) ? "function" : "value",
         displayName: value?.name || name,
-        members: null,
+        // A map held as a member is a system object in its own right, so
+        // `.shelf.linalg.Det(A)` is checked the same way as `.linalg.Det(A)`.
+        members: value?.type !== "map" ? null
+            : value.openSystemMembers === true ? OPEN_MEMBERS
+            : depth < MAX_MEMBER_DEPTH ? valueMembers(value, depth + 1) : OPEN_MEMBERS,
     };
 }
 
-function valueMembers(value) {
+function valueMembers(value, depth = 0) {
     const extension = value?._ext instanceof Map ? value._ext : new Map();
     const prototype = getBuiltinProto(value)?.entries instanceof Map
         ? getBuiltinProto(value).entries
@@ -37,7 +47,7 @@ function valueMembers(value) {
     for (const [name, member] of [...prototype, ...extension]) {
         // Internal metadata such as `_mutable` is not a public system member.
         if (String(name).startsWith("_")) continue;
-        const descriptor = memberDescriptor(name, member);
+        const descriptor = memberDescriptor(name, member, depth);
         members.set(normalizeCapabilityName(descriptor.displayName), descriptor);
     }
     return members;
@@ -72,6 +82,7 @@ export function createSystemManifest(systemContext) {
 
         resolveMember(parent, name) {
             if (!parent?.members) return { state: "not-object", parent };
+            if (parent.members === OPEN_MEMBERS) return { state: "open", parent };
             const member = parent.members.get(normalizeCapabilityName(name));
             return member ? { state: "resolved", member } : { state: "unknown-member", parent };
         },

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- System paths nest: a map held as a member of a system object is a system
+  object too, so a host plugin can mount collections inside its namespace and
+  `.shelf.linalg.Det(A)` is checked and called like `.linalg.Det(A)`. A plugin
+  header lists such a collection as a lowercase export; until the plugin loads,
+  the parser leaves that collection's members open.
+
 ### Changed
 
 - Core 0.12 (`@ratmath/core` ^0.12.0): `Round` and `RoundTo` default to
