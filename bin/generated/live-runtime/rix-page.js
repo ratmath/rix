@@ -38477,7 +38477,7 @@ symbolicNamespace._proto = {=
 `
   });
 
-  // node_modules/@ratmath/core/src/base-system.js
+  // ../core/src/base-system.js
   class BaseSystem {
     #base;
     #radix;
@@ -38982,7 +38982,7 @@ symbolicNamespace._proto = {=
   BaseSystem.registerPrefix("m", BaseSystem.BASE60);
   BaseSystem.registerPrefix("y", BaseSystem.BASE64);
 
-  // node_modules/@ratmath/core/src/rational-literal.js
+  // ../core/src/rational-literal.js
   var DIGITS = String.raw`\d(?:_?\d)*`;
   var MAX_EXPANDED_DIGITS = 1e5;
   function inputString(input, label = "number") {
@@ -39144,7 +39144,7 @@ symbolicNamespace._proto = {=
     return [p, q];
   }
 
-  // node_modules/@ratmath/core/src/bigint.js
+  // ../core/src/bigint.js
   function toExactBigInt(value, label = "Value") {
     if (typeof value === "number") {
       if (!Number.isSafeInteger(value)) {
@@ -39170,8 +39170,15 @@ symbolicNamespace._proto = {=
     }
     return BigInt(value);
   }
+  var INTEGER_MARK = Symbol.for("ratmath.core.Integer");
+  function isCoreInteger(value) {
+    if (value === null || typeof value !== "object")
+      return false;
+    const prototype = Object.getPrototypeOf(value);
+    return prototype !== null && Object.hasOwn(prototype, INTEGER_MARK);
+  }
 
-  // node_modules/@ratmath/core/src/reduced-arithmetic.js
+  // ../core/src/reduced-arithmetic.js
   function gcd(a, b) {
     if (a < 0n)
       a = -a;
@@ -39216,7 +39223,7 @@ symbolicNamespace._proto = {=
     return den < 0n ? [-n, -den] : [n, den];
   }
 
-  // node_modules/@ratmath/core/src/rational.js
+  // ../core/src/rational.js
   var POWERS_OF_5 = Object.freeze({
     16: 5n ** 16n,
     8: 5n ** 8n,
@@ -39392,9 +39399,9 @@ symbolicNamespace._proto = {=
         this.#isNegative = this.#numerator < 0n;
         return;
       }
-      if (numerator && typeof numerator === "object" && numerator.constructor.name === "Integer") {
+      if (isCoreInteger(numerator)) {
         this.#numerator = numerator.value;
-        if (denominator && typeof denominator === "object" && denominator.constructor.name === "Integer") {
+        if (isCoreInteger(denominator)) {
           this.#denominator = denominator.value;
         } else if (denominator !== undefined) {
           this.#denominator = toExactBigInt(denominator, "Rational denominator");
@@ -39412,7 +39419,7 @@ symbolicNamespace._proto = {=
         const [parsedNumerator, parsedDenominator] = parseRationalParts(numerator);
         let divisor = 1n;
         if (arguments.length > 1) {
-          divisor = denominator && typeof denominator === "object" && denominator.constructor.name === "Integer" ? denominator.value : toExactBigInt(denominator, "Rational denominator");
+          divisor = isCoreInteger(denominator) ? denominator.value : toExactBigInt(denominator, "Rational denominator");
         }
         this.#numerator = parsedNumerator;
         this.#denominator = parsedDenominator * divisor;
@@ -39443,7 +39450,7 @@ symbolicNamespace._proto = {=
       if (prototype === Rational.prototype) {
         return Object.hasOwn(other, "numerator") || Object.hasOwn(other, "denominator") ? null : [other.#numerator, other.#denominator];
       }
-      if (prototype?.constructor?.name === "Integer" && !Object.hasOwn(other, "value")) {
+      if (isCoreInteger(other) && !Object.hasOwn(other, "value")) {
         const value = other.value;
         return typeof value === "bigint" ? [value, 1n] : null;
       }
@@ -39484,7 +39491,7 @@ symbolicNamespace._proto = {=
       if (other?.isCertifiedApproximation === true) {
         return other._operateExactLeft("add", this);
       }
-      if (other.constructor.name === "Integer") {
+      if (isCoreInteger(other)) {
         const otherAsRational = new Rational(other.value, 1n);
         return this.add(otherAsRational);
       } else if (other instanceof Rational) {
@@ -39512,7 +39519,7 @@ symbolicNamespace._proto = {=
       if (other?.isCertifiedApproximation === true) {
         return other._operateExactLeft("subtract", this);
       }
-      if (other.constructor.name === "Integer") {
+      if (isCoreInteger(other)) {
         const otherAsRational = new Rational(other.value, 1n);
         return this.subtract(otherAsRational);
       } else if (other instanceof Rational) {
@@ -39539,7 +39546,7 @@ symbolicNamespace._proto = {=
       if (other?.isCertifiedApproximation === true) {
         return other._operateExactLeft("multiply", this);
       }
-      if (other.constructor.name === "Integer") {
+      if (isCoreInteger(other)) {
         const otherAsRational = new Rational(other.value, 1n);
         return this.multiply(otherAsRational);
       } else if (other instanceof Rational) {
@@ -39568,7 +39575,7 @@ symbolicNamespace._proto = {=
       if (other?.isCertifiedApproximation === true) {
         return other._operateExactLeft("divide", this);
       }
-      if (other.constructor.name === "Integer") {
+      if (isCoreInteger(other)) {
         if (other.value === 0n) {
           throw new Error("Division by zero");
         }
@@ -39598,7 +39605,7 @@ symbolicNamespace._proto = {=
         other = new Rational(other);
       if (other?.isCertifiedApproximation === true)
         other = other.enclosure;
-      if (other?.constructor?.name === "Integer")
+      if (isCoreInteger(other))
         other = new Rational(other.value, 1n);
       if (other instanceof Rational)
         return this.lessThan(other) ? 1 : this.greaterThan(other) ? 4 : 2;
@@ -40636,7 +40643,7 @@ symbolicNamespace._proto = {=
     }
   }
 
-  // node_modules/@ratmath/core/src/rational-interval.js
+  // ../core/src/rational-interval.js
   function liftPlain(other) {
     const value = plainIntegerOperand(other);
     return value === undefined ? other : new Rational(value);
@@ -41301,7 +41308,7 @@ symbolicNamespace._proto = {=
     }
   }
 
-  // node_modules/@ratmath/core/src/rational-interval-set.js
+  // ../core/src/rational-interval-set.js
   function asRational(value, name) {
     if (value === null)
       return null;
@@ -41621,13 +41628,13 @@ symbolicNamespace._proto = {=
     }
   }
 
-  // node_modules/@ratmath/core/src/range-arithmetic.js
+  // ../core/src/range-arithmetic.js
   var ZERO = Rational.zero;
   var ONE = Rational.one;
   var RESULT_SCHEMA = "ratmath.range-operation-result@1";
   var CHECKER_ID = "ratmath.core.range-arithmetic@1";
   function isScalarInput(value) {
-    return value instanceof Rational || value?.constructor?.name === "Integer" || typeof value === "number" || typeof value === "bigint" || typeof value === "string";
+    return value instanceof Rational || isCoreInteger(value) || typeof value === "number" || typeof value === "bigint" || typeof value === "string";
   }
   function asRationalIntervalSet(value) {
     if (value instanceof RationalIntervalSet)
@@ -41635,7 +41642,7 @@ symbolicNamespace._proto = {=
     if (value instanceof RationalInterval)
       return RationalIntervalSet.fromInterval(value);
     if (isScalarInput(value)) {
-      return RationalIntervalSet.point(value?.constructor?.name === "Integer" ? value.value : value);
+      return RationalIntervalSet.point(isCoreInteger(value) ? value.value : value);
     }
     return new RationalIntervalSet(value);
   }
@@ -41649,7 +41656,7 @@ symbolicNamespace._proto = {=
       if (rational.denominator === 1n)
         return rational.numerator;
     }
-    if (value?.constructor?.name === "Integer")
+    if (isCoreInteger(value))
       return value.value;
     if (value instanceof Rational && value.denominator === 1n)
       return value.numerator;
@@ -41973,7 +41980,7 @@ symbolicNamespace._proto = {=
     });
   }
 
-  // node_modules/@ratmath/core/src/fraction.js
+  // ../core/src/fraction.js
   function liftOperand(other) {
     const plain = plainIntegerOperand(other);
     if (plain !== undefined)
@@ -42414,7 +42421,7 @@ symbolicNamespace._proto = {=
     }
   }
 
-  // node_modules/@ratmath/core/src/fraction-interval.js
+  // ../core/src/fraction-interval.js
   class FractionInterval {
     #low;
     #high;
@@ -42527,7 +42534,7 @@ symbolicNamespace._proto = {=
     }
   }
 
-  // node_modules/@ratmath/core/src/integer.js
+  // ../core/src/integer.js
   function liftPlain2(other) {
     const value = plainIntegerOperand(other);
     return value === undefined ? other : new Integer(value);
@@ -42922,9 +42929,10 @@ symbolicNamespace._proto = {=
       return { $ratmath: "Integer", value: this.#value.toString() };
     }
   }
+  Object.defineProperty(Integer.prototype, INTEGER_MARK, { value: true });
   Rational._registerInteger(Integer);
 
-  // node_modules/@ratmath/core/src/certified-approximation.js
+  // ../core/src/certified-approximation.js
   var Relation = Object.freeze({
     LESS: 1,
     EQUAL: 2,
@@ -43394,7 +43402,7 @@ symbolicNamespace._proto = {=
     });
   }
 
-  // node_modules/@ratmath/core/src/type-promotion.js
+  // ../core/src/type-promotion.js
   class TypePromotion {
     constructor() {
       throw new TypeError("TypePromotion is a static utility class");
@@ -43539,7 +43547,7 @@ symbolicNamespace._proto = {=
     }
   }
 
-  // node_modules/@ratmath/core/src/numeral-system.js
+  // ../core/src/numeral-system.js
   var NUMERAL_SYSTEM_SCHEMA = "ratmath.numeral-system@1";
   var NUMERAL_LIMITS = Object.freeze({ tokens: 256, tokenLength: 32, sourceLength: 65536, digits: 4096, bits: 16384 });
   var reserved = /[\s+\-*/^!()[\]:.#~_`?\\]/u;
@@ -43855,7 +43863,7 @@ symbolicNamespace._proto = {=
     }
   }
 
-  // node_modules/@ratmath/core/src/number-parser.js
+  // ../core/src/number-parser.js
   function parseDecimalValue(input) {
     const [numerator, denominator] = parseDecimalParts(input);
     return new Rational(numerator, denominator);
@@ -62994,14 +63002,14 @@ ${indentStr})`;
     return `{${entries.join(", ")}}`;
   }
 
-  // node_modules/@ratmath/core/src/time.js
+  // ../core/src/time.js
   var NOT_A_DATE_LIBRARY = "Classroom helpers only: no time zones, daylight saving, leap seconds or historical calendars. " + "For real dates and times use Temporal (or @js-temporal/polyfill), Luxon or date-fns.";
   var quantityFactory = null;
   function _registerQuantityFactory(Q) {
     quantityFactory = Q;
   }
 
-  // node_modules/@ratmath/core/src/units.js
+  // ../core/src/units.js
   var BASE_DIMENSIONS = Object.freeze([
     "Mass",
     "Length",
