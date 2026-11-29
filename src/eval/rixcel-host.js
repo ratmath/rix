@@ -9,8 +9,11 @@ const withheldGroups = new Set(['Async','Files','Net','Random']);
 
 // Each candidate has a fresh private evaluation context. Core definitions are reused;
 // executable host providers never enter the formula namespace or the saved record.
-export function createRixCelWorkbookHost(document,{withheld=[],...options}={}) {
-    const registry=createDefaultRegistry(),core=createDefaultSystemContext();
+// `install({ systemContext, registry })`, when given, adds host capabilities (for
+// instance the RatMath Shelf) to the core before the withheld names are removed.
+export function createRixCelWorkbookHost(document,{withheld=[],install=null,...options}={}) {
+    const registry=createDefaultRegistry(),core=createDefaultSystemContext(install?{frozen:false}:{});
+    if(install){install({systemContext:core,registry});core.freeze();}
     const excluded=core.getAllNames().filter(name=>(core.get(name).groups??[]).some(group=>withheldGroups.has(group)));
     const systemContext=core.withhold(...withheldNames,...excluded,...withheld);
     let runtime=null;

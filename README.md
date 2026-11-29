@@ -50,6 +50,12 @@ Or use `bun add @ratmath/rix`. Core (`@ratmath/core` ^0.12.0) and other required
 JavaScript dependencies are installed automatically. Bundled RiX plugins ship
 with this package; they do not require separate npm installs.
 
+The RatMath Shelf (linear algebra, statistics, number theory, geometry and ten
+more `ratmath` libraries) comes along through
+[`@ratmath/rix-bridge`](https://github.com/ratmath/rix-bridge) but stays off
+until asked: `rix --ratmath program.rix`, then `.shelf.linalg.Det([[1, 2], [3, 4]])`.
+Each library loads the first time a program calls into it.
+
 ## Terminal calculator and scripts
 
 Run `rix` to enter the interactive REPL, then enter an expression at each prompt:

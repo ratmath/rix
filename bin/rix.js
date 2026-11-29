@@ -1177,10 +1177,11 @@ async function runTests(filters, options = {}) {
 
 /**
  * `--ratmath`: load @ratmath/rix-bridge, the host plugins for the ratmath
- * JavaScript libraries (the RatMath Shelf). RiX does not
- * depend on them; the flag is the host's decision to trust and load that one
- * package. It is found from the working directory, next to this RiX install,
- * or at the path given as --ratmath=PATH. Returns the plugin ids to load.
+ * JavaScript libraries (the RatMath Shelf). RiX installs the bridge as a
+ * dependency but never loads it unasked; the flag is the host's decision to
+ * load it. It is found from the working directory (a project's own version
+ * wins), next to this RiX install, or at the path given as --ratmath=PATH.
+ * Returns the plugin ids to load.
  */
 async function registerRatmathBridge(pluginCatalog, spec) {
     const name = "@ratmath/rix-bridge";
@@ -1201,7 +1202,7 @@ async function registerRatmathBridge(pluginCatalog, spec) {
             } catch {}
         }
         if (!resolved) {
-            throw new Error(`--ratmath: cannot find ${name}; install it with 'npm install github:ratmath/rix-bridge' or pass --ratmath=PATH`);
+            throw new Error(`--ratmath: cannot find ${name}; install it with 'npm install @ratmath/rix-bridge' or pass --ratmath=PATH`);
         }
     }
     const module = await import(pathToFileURL(resolved).href);
