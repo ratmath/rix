@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-11-29
+
+- The RatMath Shelf comes with RiX: `@ratmath/rix-bridge` is a dependency, so
+  `npm install @ratmath/rix` brings the bridge and the fourteen `ratmath`
+  libraries. Nothing loads until asked: `rix --ratmath program.rix` or
+  `.Plugin.Load("ratmath-shelf")` in a host that registered it, and then each
+  library loads the first time a program calls into it
+  (`.shelf.linalg.Det(A)`).
+- `createRixCelWorkbookHost(document, { install })`: a host hook that adds
+  capabilities (the Shelf, for RiX Ripple) to a workbook's system context
+  before the withheld names are removed.
 
 - System paths nest: a map held as a member of a system object is a system
   object too, so a host plugin can mount collections inside its namespace and
