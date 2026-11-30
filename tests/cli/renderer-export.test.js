@@ -76,7 +76,15 @@ describe("CLI renderer export", () => {
         expect(svg).toContain('opacity="0.5"');
         expect(svg).toContain("y = x^2");
 
+        // Cross-check RiX's SVG against two rasterizers that read it with librsvg, so
+        // the test catches SVG that librsvg renders differently on different paths.
+        // ImageMagick's own SVG renderer (MSVG, Homebrew's default without librsvg)
+        // draws translucency and text its own way, so the images would differ for
+        // reasons that have nothing to do with RiX: skip then.
         if (spawnSync("rsvg-convert", ["--version"]).status !== 0 || spawnSync("magick", ["--version"]).status !== 0) return;
+        const formats = spawnSync("magick", ["-list", "format"], { encoding: "utf8" }).stdout ?? "";
+        const svgCoder = formats.split("\n").find((line) => /^\s*SVG\*?\s/.test(line));
+        if (svgCoder && !/RSVG/i.test(svgCoder)) return;
         const rsvgPath = path.join(directory, "rsvg.png");
         const magickPath = path.join(directory, "magick.png");
         expect(spawnSync("rsvg-convert", ["--format=png", "--output", rsvgPath, svgPath]).status).toBe(0);
