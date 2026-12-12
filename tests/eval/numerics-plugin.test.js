@@ -7,12 +7,14 @@ import {
 } from "@ratmath/core";
 import {
     Context,
+    HOST_ADAPTER_ENV,
     createDefaultRegistry,
     createDefaultSystemContext,
     formatValue,
     formatValueSource,
     parseAndEvaluate,
 } from "../../src/index.js";
+import { createNodeHostAdapter } from "../../src/runtime/host-adapter-node.js";
 import { loadFloatPlugin } from "../../plugins/float/node-installer.js";
 
 function runtime() {
@@ -21,6 +23,15 @@ function runtime() {
         registry: createDefaultRegistry(),
         systemContext: createDefaultSystemContext(),
     };
+}
+
+// Float's startup file calls a local JS module. Keep the filesystem host
+// on this context so the test does not depend on global test order.
+function floatRuntime() {
+    const options = runtime();
+    options.context.setEnv(HOST_ADAPTER_ENV, createNodeHostAdapter());
+    loadFloatPlugin(options.systemContext, options.registry);
+    return options;
 }
 
 function entry(map, key) {
@@ -140,8 +151,7 @@ describe("pure RiX Numerics plugin", () => {
     });
 
     test("reports Float sampling as approximate rather than certified", () => {
-        const options = runtime();
-        loadFloatPlugin(options.systemContext, options.registry);
+        const options = floatRuntime();
         const result = parseAndEvaluate(`
             .Plugin.Load("numerics");
             x = .float(1/3);
@@ -182,8 +192,7 @@ describe("pure RiX Numerics plugin", () => {
     });
 
     test("forces each public entry point's operation and reports unsupported Float refinement", () => {
-        const options = runtime();
-        loadFloatPlugin(options.systemContext, options.registry);
+        const options = floatRuntime();
         const result = parseAndEvaluate(`
             .Plugin.Load("numerics");
             .Plugin.Load("oracle");
@@ -227,8 +236,7 @@ describe("pure RiX Numerics plugin", () => {
     });
 
     test("Float Halo comparisons are undecided evidence questions, not Float conversions", () => {
-        const options = runtime();
-        loadFloatPlugin(options.systemContext, options.registry);
+        const options = floatRuntime();
         const decision = parseAndEvaluate(".float(1/3) < {~ 1/2, 1/1000 }", options);
         expect(decision.__rix_undecided__).toBe(true);
         expect(decision.reason).toBe("providerUncertified");
