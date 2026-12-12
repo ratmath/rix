@@ -1,4 +1,4 @@
-# RiX 0.1.0
+# RiX
 
 RiX (Rational Interval Expression Language) is a mathematical programming language
 for exact fractions, interval arithmetic, symbolic calculations, and reproducible
@@ -12,13 +12,13 @@ formats including SVG, HTML, LaTeX, and PDF.
 [Documentation](https://docs.rix.ratmath.com/) ·
 [Getting started](https://docs.rix.ratmath.com/getting-started.html)
 
-Release **0.1.0** is an alpha and makes no source- or API-compatibility commitment.
+The [package manifest](package.json) gives this checkout’s version. RiX is in alpha and its APIs can change.
 See the [release notes](https://github.com/ratmath/rix/blob/main/CHANGELOG.md).
 
 ## Install
 
 Use [Node.js](https://nodejs.org/) 22 or newer, or [Bun](https://bun.sh/)
-1.4 or newer. The same CLI and module API work with either runtime.
+1.4.2 or newer. The same CLI and module API work with either runtime.
 Installed `rix` commands use Node; Bun remains our preferred development runtime.
 The package name is **`@ratmath/rix`**; unscoped `rix` is unrelated.
 
