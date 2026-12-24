@@ -438,3 +438,57 @@ describe("pure RiX Oracle plugin", () => {
         `, options)).toThrow("explicit proof or constructor-guarantee");
     });
 });
+
+describe("composed oracle guarantees", () => {
+    test("unresolved operands cannot certify arithmetic, comparisons or equivalence", () => {
+        const ctx = runtime();
+        const run = (s) => parseAndEvaluate(s, ctx);
+        run(`.Plugin.Load("oracle"); t := .oracle.NthRoot(2,2,{= start=2 });
+            q := .oracle.Divide(1,.oracle.Subtract(t,7/5));`);
+        for (const expr of ["Add(q,1)", "Subtract(1,q)", "Multiply(q,0)", "Negate(q)",
+            "Operation(:abs,q)", "Operation(:pow,q,2)", "Reciprocal(q)", "Add(.oracle.Negate(q),1)"]) {
+            const r = run(`.oracle.Refine(.oracle.${expr},{= maxCalls=1 })`);
+            expect(entry(r, "certified")).toBeNull();
+            expect(textValue(entry(r, "status"))).toBe("unknown");
+            expect(entry(r, "approximation")).toBeNull();
+        }
+        for (const k of [0, 1, 2, 3, 4, 7, 10]) {
+            const v = run(`.oracle.Equivalent(q,q,{= maxCalls=${k} })`);
+            expect(textValue(entry(v, "status"))).toBe("undecided");
+            expect(entry(v, "certified")).toBeNull();
+            const c = entry(v, "comparison");
+            expect(Number(entry(entry(c, "work"), "calls").value)).toBeLessThanOrEqual(k);
+            if (k < 4) {
+                expect(textValue(entry(c, "status"))).toBe("undecided");
+                expect(entry(entry(c, "evidence"), "certified")).toBeNull();
+            }
+        }
+        const result = run(".oracle.Refine(.oracle.Add(q,1),{= maxCalls=10, width=1/1000 })");
+        expect(entry(result, "certified").value).toBe(1n);
+        const iv = entry(result, "interval");
+        expect(iv.low.greaterThan(new Rational(71))).toBeTrue();
+        expect(iv.high.lessThan(new Rational(72))).toBeTrue();
+        const reciprocal = run(".oracle.Refine(.oracle.Operation(:pow,0,-1))");
+        expect(entry(reciprocal, "certified")).toBeNull();
+        expect(entry(run(".oracle.Refine(.oracle.Operation(:pow,0,0))"), "certified")).toBeNull();
+    });
+
+    test("fixed images keep their resolution floor unless the image collapses", () => {
+        const ctx = runtime();
+        const run = (s) => parseAndEvaluate(s, ctx);
+        run(`.Plugin.Load("oracle"); c := .oracle.Coarse((2/5):(3/5),1/10);
+            v := .oracle.Negate(.oracle.Add(c,1));`);
+        const cap = run("v.NumericsCapabilities()");
+        expect(textValue(entry(cap, "denotation"))).toBe("coarseCompatibilityClass");
+        expect(entry(cap, "minimumWidth").toString()).toBe("1/5");
+        expect(entry(cap, "arbitraryRefinement")).toBeNull();
+        const r = run(".oracle.Refine(v,{= width=1/1000 })");
+        expect(textValue(entry(r, "status"))).toBe("resolutionFloor");
+        expect(entry(r, "interval").toString()).toBe("-8/5:-7/5");
+        expect(() => run(".oracle.ToFunnel(v)")).toThrow(/singleton/);
+        expect(run("(.oracle.Multiply(c,0)).NumericsCapabilities()[:denotation]").value).toBe("singleton");
+        expect(run("(.oracle.Operation(:pow,c,2)).NumericsCapabilities()[:minimumWidth]").toString()).toBe("1/5");
+        expect(run("(.oracle.Operation(:pow,c,0)).NumericsCapabilities()[:denotation]").value).toBe("singleton");
+        expect(run("(.oracle.Add(c,.oracle.NthRoot(2,2))).NumericsCapabilities()[:arbitraryRefinement]")).toBeNull();
+    });
+});

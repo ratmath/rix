@@ -47,8 +47,10 @@ function asNonnegativeInteger(value, label) {
     return value;
 }
 
+// Protocol flags use exactly 1 and _. In particular an undecided value
+// must never be treated as a positive claim just because it is an object.
 function truth(value) {
-    return value !== null && value !== undefined;
+    return value instanceof Integer && value.value === 1n;
 }
 
 function bool(value) {
@@ -245,8 +247,10 @@ export function checkRefinementResult(result, request, capabilities = null) {
     const requestedOperation = nameOf(refinementEntry(normalizedRequest, "operation", null));
     const operationValid = nameOf(refinementEntry(result, "operation", null)) === requestedOperation;
     const capabilityValid = capabilities === null || refinementSupports(capabilities, requestedOperation);
-    const certified = truth(refinementEntry(result, "certified", null));
-    const certificationValid = capabilities === null || !certified || truth(refinementEntry(capabilities, "certified", null));
+    const certification = refinementEntry(result, "certified", null);
+    const certified = truth(certification);
+    const certificationValid = (certification === null || certified) &&
+        (capabilities === null || !certified || truth(refinementEntry(capabilities, "certified", null)));
     const approximation = refinementEntry(result, "approximation", null);
     const approximationPresent = !certified || approximation instanceof CertifiedApproximation;
     const approximationConsistent = !certified || (
@@ -262,13 +266,12 @@ export function checkRefinementResult(result, request, capabilities = null) {
     const requestedWidthConsistent = (resultRequestedWidth instanceof Integer || resultRequestedWidth instanceof Rational) &&
         asRational(resultRequestedWidth, "requestedWidth").equals(requestedWidth);
     const widthGoal = intervalValid && intervalWidth(interval).lessThanOrEqual(requestedWidth);
-    const goalMet = truth(refinementEntry(result, "goalmet", null));
-    const goalConsistent = certified
-        ? goalMet === widthGoal && !(["budgetExhausted", "resolutionFloor", "unsupported", "unknown"].includes(status) && goalMet)
-        : !goalMet;
+    const goal = refinementEntry(result, "goalmet", null);
+    const goalMet = truth(goal);
+    const goalConsistent = (goal === null || goalMet) &&
+        (certified ? goalMet === widthGoal && (status === "enclosed") === goalMet : !goalMet);
     const statusConsistent = (status !== "enclosed" || (certified && goalMet)) &&
-        (status !== "approximate" || !certified) &&
-        (status !== "unsupported" || !certified);
+        (!["approximate", "unsupported", "unknown"].includes(status) || !certified);
     const evidenceValid = evidenceSatisfies(
         refinementEntry(result, "evidencelevel", null),
         refinementEntry(normalizedRequest, "evidencerequired", null),
@@ -284,7 +287,8 @@ export function checkRefinementResult(result, request, capabilities = null) {
         for (const key of LIMIT_KEYS) {
             const limit = refinementEntry(requestWork, key, null);
             const observed = limitObserved(work, key);
-            if (limit !== null && observed !== null && exactLessThanOrEqual(observed, limit) !== true) {
+            if (observed !== null && (exactLessThanOrEqual(Rational.zero, observed) !== true ||
+                (limit !== null && exactLessThanOrEqual(observed, limit) !== true))) {
                 workWithinLimits = false;
                 break;
             }

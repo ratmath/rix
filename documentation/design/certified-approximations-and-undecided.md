@@ -515,6 +515,18 @@ admits `:resolutionFloor` and `:unknown`. Uncertified, unsupported, malformed,
 or exhausted results remain diagnostic undecided outcomes; an exhausted best
 certified enclosure may still decide the relation if it already proves it.
 
+The protocol uses exactly `1` and `_` for `certified` and `goalMet`.
+Zero and the undecided value `?` cannot certify an enclosure. A result marked
+`:unknown` supplies no operand for arithmetic or comparison. Its placeholder
+interval exists only to give the record a consistent shape. A budget-limited
+certified enclosure remains usable when it proves the requested relation.
+
+A coarse input describes a set. Composing it with an exact number can leave
+a positive resolution floor. For example, translating [2/5, 3/5] by one
+gives [7/5, 8/5] with width 1/5. Multiplication by zero collapses the image
+to a singleton. When the image width cannot be established, consult
+`denotation` and `arbitraryRefinement` before interpreting `minimumWidth`.
+
 ## Guard modes and diagnostic undecided values
 
 The four prep markers have distinct contracts:

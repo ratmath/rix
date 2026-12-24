@@ -268,21 +268,51 @@ OracleFrom(value) -> {?
     .Error("Oracle conversion requires an exact scalar or certified refinable singleton; Float and finite set enclosures require explicit interpretation")
 };
 
+## Track fixed set images separately from computational uncertainty. Never
+## infer a resolution floor from a provisional, budget-limited enclosure.
+OracleCoarseInput(real) -> real[:kind] == :coarse || (real[:kind] == :arithmetic && real[:coarseInput]);
+
+OracleFixedInterval(real) -> {?
+    real[:kind] == :coarse ? real[:parameters][:interval];
+    real[:constructor] == :rational ? OraclePointRefinement(real[:parameters][:value], 1)[:interval];
+    real[:kind] == :arithmetic ? real[:fixedInterval];
+    _
+};
+
+OracleFixedImage(operation, a, b) -> {;
+    left = OracleFixedInterval(a);
+    right = b == _ ?: _ ?_ OracleFixedInterval(b);
+    left != _ ?_> _;
+    b == _ || right != _ ?_> _;
+    operation != :div || !right.ContainsZero() ?_> _;
+    operation == :pow ?: {;
+        @b[:constructor] == :rational ?_> _;
+        power = @b[:parameters][:value] ~!: :Rational;
+        power.Denominator() == 1 ?_> _;
+        power > 0 || !(@left.ContainsZero()) ?_> _;
+        OracleCombineIntervals(:pow, @left, @right, power.Numerator())
+    } ?_ OracleCombineIntervals(operation, left, right)
+};
+
 BuildArithmeticOracle(operation, left, right ?= _) -> {;
     unary = right == _;
     a = OracleFrom(left);
     b = unary ?: _ ?_ OracleFrom(right);
+    coarse = OracleCoarseInput(a) || (!unary && OracleCoarseInput(b));
+    fixed = coarse ?: OracleFixedImage(operation, a, b) ?_ _;
     real = {=
         valueKind = :oracle,
         schema = "rix.oracle@1",
         kind = :arithmetic,
+        coarseInput = coarse && (fixed == _ || fixed.Width() > 0),
+        fixedInterval = fixed,
         constructor = :arithmetic,
         procedure = :intervalRefinement,
         operation = operation,
         left = a,
         right = b,
         parameters = {= operation=operation, left=a, right=b },
-        declaredProperties = [:range, :existence, :separation, :consistency, :singularity, :closure],
+        declaredProperties = coarse ?: [:range, :consistency] ?_ [:range, :existence, :separation, :consistency, :singularity, :closure],
         provenance = {= plugin=:oracle, version=2, source=:arithmeticRecipe, operation=operation }
     };
     real._proto = {=
@@ -364,12 +394,13 @@ OracleCompareWithin(left, right, epsilon, options ?= {= }) -> {;
     rightBudget = policy[:maxCalls] - leftBudget;
     leftResult = OracleOperandRefinement(leftReal, target / 4, leftBudget, policy[:trace]);
     rightResult = OracleOperandRefinement(rightReal, target / 4, rightBudget, policy[:trace]);
-    a = leftResult[:interval];
-    b = rightResult[:interval];
-    separatedLeft = a.High() < b.Low();
-    separatedRight = b.High() < a.Low();
-    hull = (.Min(a.Low(), b.Low())):(.Max(a.High(), b.High()));
-    compatible = !separatedLeft && !separatedRight && hull.Width() <= target;
+    usable = leftResult[:certified] && rightResult[:certified];
+    a = usable ?: leftResult[:interval] ?_ _;
+    b = usable ?: rightResult[:interval] ?_ _;
+    separatedLeft = usable && a.High() < b.Low();
+    separatedRight = usable && b.High() < a.Low();
+    hull = usable ?: (.Min(a.Low(), b.Low())):(.Max(a.High(), b.High())) ?_ _;
+    compatible = usable && !separatedLeft && !separatedRight && hull.Width() <= target;
     status = separatedLeft ?: :less ?_ (separatedRight ?: :greater ?_ (compatible ?: :compatible ?_ :undecided));
     evidenceLevel = OracleWeakerEvidence(leftResult[:evidenceLevel], rightResult[:evidenceLevel]);
     {=
@@ -411,7 +442,7 @@ OracleEquivalent(left, right, options ?= {= }) -> {;
     comparison = bothExact ?: _ ?_ OracleCompareWithin(a, b, epsilon, options);
     status = bothExact
       ?: (exactEqual ?: :equal ?_ :different)
-      ?_ ((comparison[:status] == :less || comparison[:status] == :greater) ?: :different ?_ :undecided);
+      ?_ ((comparison[:certified] && (comparison[:status] == :less || comparison[:status] == :greater)) ?: :different ?_ :undecided);
     level = bothExact ?: :proof ?_ comparison[:evidenceLevel];
     {=
         valueKind=:oracleEquivalence,
@@ -862,7 +893,7 @@ OracleUnknownFunnelAnswer(query, result) -> {;
 
 OracleAskRefinable(real, query) -> {;
     result = OracleRefine(real, {= width=query[:delta]/2, maxCalls=100, maxIterations=100, trace=1 });
-    result[:status] == :enclosed
+    (result[:certified] && result[:status] == :enclosed)
       ?: {;
           prophecy = OracleProphecy(@real, @result[:interval], @query, :refinement);
           intersects = prophecy[:interval].Overlaps(@query[:interval]);
@@ -1202,7 +1233,7 @@ OracleCombineIntervals(operation, left, right, exponent ?= _) -> {?
     .Error("Unsupported Oracle interval arithmetic operation")
 };
 
-OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, leftResult, rightResult, reason) -> {=
+OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, keepTrace, leftResult, rightResult, reason) -> {=
     valueKind=:oracleRefinement,
     schema="rix.oracle.refinement@1",
     status=:unknown,
@@ -1212,10 +1243,12 @@ OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, leftResult, ri
     achievedWidth=0,
     approximation=_,
     evidenceLevel=:constructorGuarantee,
-    trace=[{= operation=real[:operation], left=leftResult[:interval], right=rightResult[:interval] }],
+    trace=keepTrace ?: [{= operation=real[:operation], left=leftResult[:certified] ?: leftResult[:interval] ?_ _,
+        right=(rightResult != _ && rightResult[:certified]) ?: rightResult[:interval] ?_ _ }] ?_ [],
     work={= calls=calls, iterations=1, maxCalls=maxCalls, exhausted=calls>=maxCalls },
     diagnostics=[reason],
-    evidence={= kind=:unresolvedDomain, operation=real[:operation], reason=reason },
+    evidence={= kind=:unresolvedDomain, operation=real[:operation], reason=reason,
+        left=leftResult[:evidence], right=rightResult == _ ?: _ ?_ rightResult[:evidence] },
     source=real[:provenance]
 };
 
@@ -1240,14 +1273,20 @@ OracleRefineArithmetic(real, options) -> {;
     leftCalls = Option(leftResult[:work], "calls", 0);
     rightCalls = unary ?: 0 ?_ Option(rightResult[:work], "calls", 0);
     calls = leftCalls + rightCalls;
-    exponentValue = operation == :pow && real[:right][:constructor] == :rational
+    ## An unknown refinement has a placeholder interval required by the
+    ## protocol. It cannot participate in interval arithmetic.
+    leftResult[:certified] ?_> OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, keepTrace, leftResult, rightResult, :uncertifiedLeftOperand);
+    unary || rightResult[:certified] ?_> OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, keepTrace, leftResult, rightResult, :uncertifiedRightOperand);
+    exponentValue = (operation == :pow && real[:right][:constructor] == :rational)
       ?: real[:right][:parameters][:value] ~!: :Rational
       ?_ _;
     exponent = operation == :pow
-      ?: (exponentValue.Denominator() == 1
+      ?: ((exponentValue != _ && exponentValue.Denominator() == 1)
            ?: exponentValue.Numerator()
            ?_ .Error("Oracle powers currently require an exact Integer exponent"))
       ?_ _;
+    operation != :pow || exponent > 0 || !(leftResult[:interval].ContainsZero())
+      ?_> OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, keepTrace, leftResult, rightResult, :baseNotSeparatedFromZero);
     domainResolved = operation != :div || !(rightResult[:interval].ContainsZero());
     resultInterval = domainResolved ?: OracleCombineIntervals(
         operation,
@@ -1261,7 +1300,8 @@ OracleRefineArithmetic(real, options) -> {;
           goalMet = achievedWidth <= @requestedWidth;
           childExhausted = @leftResult[:status] == :budgetExhausted ||
             (!@unary && @rightResult[:status] == :budgetExhausted);
-          status = goalMet ?: :enclosed ?_ (childExhausted ?: :budgetExhausted ?_ :goalNotMet);
+          atFloor = @real[:coarseInput] && @real[:fixedInterval] != _;
+          status = goalMet ?: :enclosed ?_ (atFloor ?: :resolutionFloor ?_ (childExhausted ?: :budgetExhausted ?_ :goalNotMet));
           evidenceLevel = @unary
             ?: @leftResult[:evidenceLevel]
             ?_ OracleWeakerEvidence(@leftResult[:evidenceLevel], @rightResult[:evidenceLevel]);
@@ -1294,9 +1334,9 @@ OracleRefineArithmetic(real, options) -> {;
                   calls=@calls,
                   iterations=1,
                   maxCalls=@maxCalls,
-                  exhausted=!goalMet && (childExhausted || @calls>=@maxCalls)
+                  exhausted=!goalMet && !atFloor && (childExhausted || @calls>=@maxCalls)
               },
-              diagnostics=goalMet ?: [] ?_ [:requestedWidthNotReached],
+              diagnostics=goalMet ?: [] ?_ (atFloor ?: [:etaResolutionFloor] ?_ [:requestedWidthNotReached]),
               evidence={=
                   kind=:exactRationalIntervalArithmetic,
                   property=:containment,
@@ -1306,7 +1346,7 @@ OracleRefineArithmetic(real, options) -> {;
               source=@real[:provenance]
           };
       }
-      ?_ OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, leftResult, rightResult, :divisorNotSeparatedFromZero);
+      ?_ OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, keepTrace, leftResult, rightResult, :divisorNotSeparatedFromZero);
 };
 
 OracleRefine(real, options ?= {= }) -> {?
@@ -1338,7 +1378,8 @@ OracleNumericsCapabilities(real) -> {;
                 ?_ (real[:kind] == :funnel
                 ?: [real[:source][:evidenceLevel]]
                 ?_ [:constructorGuarantee])));
-    coarse = real[:kind] == :coarse;
+    coarse = OracleCoarseInput(real);
+    fixed = coarse ?: OracleFixedInterval(real) ?_ _;
     {=
         valueKind = :numericsCapabilities,
         schema = "rix.numerics.capabilities@1",
@@ -1350,7 +1391,7 @@ OracleNumericsCapabilities(real) -> {;
         certified = 1,
         arbitraryRefinement = coarse ?: _ ?_ 1,
         deterministic = 1,
-        minimumWidth = coarse ?: real[:parameters][:interval].Width() ?_ 0,
+        minimumWidth = fixed != _ ?: fixed.Width() ?_ 0,
         maxCalls = 100000,
         maxIterations = 100000,
         provider = real[:provenance]

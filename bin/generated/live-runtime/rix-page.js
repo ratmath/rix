@@ -27486,21 +27486,51 @@ OracleFrom(value) -> {?
     .Error("Oracle conversion requires an exact scalar or certified refinable singleton; Float and finite set enclosures require explicit interpretation")
 };
 
+## Track fixed set images separately from computational uncertainty. Never
+## infer a resolution floor from a provisional, budget-limited enclosure.
+OracleCoarseInput(real) -> real[:kind] == :coarse || (real[:kind] == :arithmetic && real[:coarseInput]);
+
+OracleFixedInterval(real) -> {?
+    real[:kind] == :coarse ? real[:parameters][:interval];
+    real[:constructor] == :rational ? OraclePointRefinement(real[:parameters][:value], 1)[:interval];
+    real[:kind] == :arithmetic ? real[:fixedInterval];
+    _
+};
+
+OracleFixedImage(operation, a, b) -> {;
+    left = OracleFixedInterval(a);
+    right = b == _ ?: _ ?_ OracleFixedInterval(b);
+    left != _ ?_> _;
+    b == _ || right != _ ?_> _;
+    operation != :div || !right.ContainsZero() ?_> _;
+    operation == :pow ?: {;
+        @b[:constructor] == :rational ?_> _;
+        power = @b[:parameters][:value] ~!: :Rational;
+        power.Denominator() == 1 ?_> _;
+        power > 0 || !(@left.ContainsZero()) ?_> _;
+        OracleCombineIntervals(:pow, @left, @right, power.Numerator())
+    } ?_ OracleCombineIntervals(operation, left, right)
+};
+
 BuildArithmeticOracle(operation, left, right ?= _) -> {;
     unary = right == _;
     a = OracleFrom(left);
     b = unary ?: _ ?_ OracleFrom(right);
+    coarse = OracleCoarseInput(a) || (!unary && OracleCoarseInput(b));
+    fixed = coarse ?: OracleFixedImage(operation, a, b) ?_ _;
     real = {=
         valueKind = :oracle,
         schema = "rix.oracle@1",
         kind = :arithmetic,
+        coarseInput = coarse && (fixed == _ || fixed.Width() > 0),
+        fixedInterval = fixed,
         constructor = :arithmetic,
         procedure = :intervalRefinement,
         operation = operation,
         left = a,
         right = b,
         parameters = {= operation=operation, left=a, right=b },
-        declaredProperties = [:range, :existence, :separation, :consistency, :singularity, :closure],
+        declaredProperties = coarse ?: [:range, :consistency] ?_ [:range, :existence, :separation, :consistency, :singularity, :closure],
         provenance = {= plugin=:oracle, version=2, source=:arithmeticRecipe, operation=operation }
     };
     real._proto = {=
@@ -27582,12 +27612,13 @@ OracleCompareWithin(left, right, epsilon, options ?= {= }) -> {;
     rightBudget = policy[:maxCalls] - leftBudget;
     leftResult = OracleOperandRefinement(leftReal, target / 4, leftBudget, policy[:trace]);
     rightResult = OracleOperandRefinement(rightReal, target / 4, rightBudget, policy[:trace]);
-    a = leftResult[:interval];
-    b = rightResult[:interval];
-    separatedLeft = a.High() < b.Low();
-    separatedRight = b.High() < a.Low();
-    hull = (.Min(a.Low(), b.Low())):(.Max(a.High(), b.High()));
-    compatible = !separatedLeft && !separatedRight && hull.Width() <= target;
+    usable = leftResult[:certified] && rightResult[:certified];
+    a = usable ?: leftResult[:interval] ?_ _;
+    b = usable ?: rightResult[:interval] ?_ _;
+    separatedLeft = usable && a.High() < b.Low();
+    separatedRight = usable && b.High() < a.Low();
+    hull = usable ?: (.Min(a.Low(), b.Low())):(.Max(a.High(), b.High())) ?_ _;
+    compatible = usable && !separatedLeft && !separatedRight && hull.Width() <= target;
     status = separatedLeft ?: :less ?_ (separatedRight ?: :greater ?_ (compatible ?: :compatible ?_ :undecided));
     evidenceLevel = OracleWeakerEvidence(leftResult[:evidenceLevel], rightResult[:evidenceLevel]);
     {=
@@ -27629,7 +27660,7 @@ OracleEquivalent(left, right, options ?= {= }) -> {;
     comparison = bothExact ?: _ ?_ OracleCompareWithin(a, b, epsilon, options);
     status = bothExact
       ?: (exactEqual ?: :equal ?_ :different)
-      ?_ ((comparison[:status] == :less || comparison[:status] == :greater) ?: :different ?_ :undecided);
+      ?_ ((comparison[:certified] && (comparison[:status] == :less || comparison[:status] == :greater)) ?: :different ?_ :undecided);
     level = bothExact ?: :proof ?_ comparison[:evidenceLevel];
     {=
         valueKind=:oracleEquivalence,
@@ -28080,7 +28111,7 @@ OracleUnknownFunnelAnswer(query, result) -> {;
 
 OracleAskRefinable(real, query) -> {;
     result = OracleRefine(real, {= width=query[:delta]/2, maxCalls=100, maxIterations=100, trace=1 });
-    result[:status] == :enclosed
+    (result[:certified] && result[:status] == :enclosed)
       ?: {;
           prophecy = OracleProphecy(@real, @result[:interval], @query, :refinement);
           intersects = prophecy[:interval].Overlaps(@query[:interval]);
@@ -28420,7 +28451,7 @@ OracleCombineIntervals(operation, left, right, exponent ?= _) -> {?
     .Error("Unsupported Oracle interval arithmetic operation")
 };
 
-OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, leftResult, rightResult, reason) -> {=
+OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, keepTrace, leftResult, rightResult, reason) -> {=
     valueKind=:oracleRefinement,
     schema="rix.oracle.refinement@1",
     status=:unknown,
@@ -28430,10 +28461,12 @@ OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, leftResult, ri
     achievedWidth=0,
     approximation=_,
     evidenceLevel=:constructorGuarantee,
-    trace=[{= operation=real[:operation], left=leftResult[:interval], right=rightResult[:interval] }],
+    trace=keepTrace ?: [{= operation=real[:operation], left=leftResult[:certified] ?: leftResult[:interval] ?_ _,
+        right=(rightResult != _ && rightResult[:certified]) ?: rightResult[:interval] ?_ _ }] ?_ [],
     work={= calls=calls, iterations=1, maxCalls=maxCalls, exhausted=calls>=maxCalls },
     diagnostics=[reason],
-    evidence={= kind=:unresolvedDomain, operation=real[:operation], reason=reason },
+    evidence={= kind=:unresolvedDomain, operation=real[:operation], reason=reason,
+        left=leftResult[:evidence], right=rightResult == _ ?: _ ?_ rightResult[:evidence] },
     source=real[:provenance]
 };
 
@@ -28458,14 +28491,20 @@ OracleRefineArithmetic(real, options) -> {;
     leftCalls = Option(leftResult[:work], "calls", 0);
     rightCalls = unary ?: 0 ?_ Option(rightResult[:work], "calls", 0);
     calls = leftCalls + rightCalls;
-    exponentValue = operation == :pow && real[:right][:constructor] == :rational
+    ## An unknown refinement has a placeholder interval required by the
+    ## protocol. It cannot participate in interval arithmetic.
+    leftResult[:certified] ?_> OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, keepTrace, leftResult, rightResult, :uncertifiedLeftOperand);
+    unary || rightResult[:certified] ?_> OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, keepTrace, leftResult, rightResult, :uncertifiedRightOperand);
+    exponentValue = (operation == :pow && real[:right][:constructor] == :rational)
       ?: real[:right][:parameters][:value] ~!: :Rational
       ?_ _;
     exponent = operation == :pow
-      ?: (exponentValue.Denominator() == 1
+      ?: ((exponentValue != _ && exponentValue.Denominator() == 1)
            ?: exponentValue.Numerator()
            ?_ .Error("Oracle powers currently require an exact Integer exponent"))
       ?_ _;
+    operation != :pow || exponent > 0 || !(leftResult[:interval].ContainsZero())
+      ?_> OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, keepTrace, leftResult, rightResult, :baseNotSeparatedFromZero);
     domainResolved = operation != :div || !(rightResult[:interval].ContainsZero());
     resultInterval = domainResolved ?: OracleCombineIntervals(
         operation,
@@ -28479,7 +28518,8 @@ OracleRefineArithmetic(real, options) -> {;
           goalMet = achievedWidth <= @requestedWidth;
           childExhausted = @leftResult[:status] == :budgetExhausted ||
             (!@unary && @rightResult[:status] == :budgetExhausted);
-          status = goalMet ?: :enclosed ?_ (childExhausted ?: :budgetExhausted ?_ :goalNotMet);
+          atFloor = @real[:coarseInput] && @real[:fixedInterval] != _;
+          status = goalMet ?: :enclosed ?_ (atFloor ?: :resolutionFloor ?_ (childExhausted ?: :budgetExhausted ?_ :goalNotMet));
           evidenceLevel = @unary
             ?: @leftResult[:evidenceLevel]
             ?_ OracleWeakerEvidence(@leftResult[:evidenceLevel], @rightResult[:evidenceLevel]);
@@ -28512,9 +28552,9 @@ OracleRefineArithmetic(real, options) -> {;
                   calls=@calls,
                   iterations=1,
                   maxCalls=@maxCalls,
-                  exhausted=!goalMet && (childExhausted || @calls>=@maxCalls)
+                  exhausted=!goalMet && !atFloor && (childExhausted || @calls>=@maxCalls)
               },
-              diagnostics=goalMet ?: [] ?_ [:requestedWidthNotReached],
+              diagnostics=goalMet ?: [] ?_ (atFloor ?: [:etaResolutionFloor] ?_ [:requestedWidthNotReached]),
               evidence={=
                   kind=:exactRationalIntervalArithmetic,
                   property=:containment,
@@ -28524,7 +28564,7 @@ OracleRefineArithmetic(real, options) -> {;
               source=@real[:provenance]
           };
       }
-      ?_ OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, leftResult, rightResult, :divisorNotSeparatedFromZero);
+      ?_ OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, keepTrace, leftResult, rightResult, :divisorNotSeparatedFromZero);
 };
 
 OracleRefine(real, options ?= {= }) -> {?
@@ -28556,7 +28596,8 @@ OracleNumericsCapabilities(real) -> {;
                 ?_ (real[:kind] == :funnel
                 ?: [real[:source][:evidenceLevel]]
                 ?_ [:constructorGuarantee])));
-    coarse = real[:kind] == :coarse;
+    coarse = OracleCoarseInput(real);
+    fixed = coarse ?: OracleFixedInterval(real) ?_ _;
     {=
         valueKind = :numericsCapabilities,
         schema = "rix.numerics.capabilities@1",
@@ -28568,7 +28609,7 @@ OracleNumericsCapabilities(real) -> {;
         certified = 1,
         arbitraryRefinement = coarse ?: _ ?_ 1,
         deterministic = 1,
-        minimumWidth = coarse ?: real[:parameters][:interval].Width() ?_ 0,
+        minimumWidth = fixed != _ ?: fixed.Width() ?_ 0,
         maxCalls = 100000,
         maxIterations = 100000,
         provider = real[:provenance]
@@ -38477,7 +38518,7 @@ symbolicNamespace._proto = {=
 `
   });
 
-  // ../core/src/base-system.js
+  // ../../../../core/src/base-system.js
   class BaseSystem {
     #base;
     #radix;
@@ -38982,7 +39023,7 @@ symbolicNamespace._proto = {=
   BaseSystem.registerPrefix("m", BaseSystem.BASE60);
   BaseSystem.registerPrefix("y", BaseSystem.BASE64);
 
-  // ../core/src/rational-literal.js
+  // ../../../../core/src/rational-literal.js
   var DIGITS = String.raw`\d(?:_?\d)*`;
   var MAX_EXPANDED_DIGITS = 1e5;
   function inputString(input, label = "number") {
@@ -39144,7 +39185,7 @@ symbolicNamespace._proto = {=
     return [p, q];
   }
 
-  // ../core/src/bigint.js
+  // ../../../../core/src/bigint.js
   function toExactBigInt(value, label = "Value") {
     if (typeof value === "number") {
       if (!Number.isSafeInteger(value)) {
@@ -39178,7 +39219,7 @@ symbolicNamespace._proto = {=
     return prototype !== null && Object.hasOwn(prototype, INTEGER_MARK);
   }
 
-  // ../core/src/reduced-arithmetic.js
+  // ../../../../core/src/reduced-arithmetic.js
   function gcd(a, b) {
     if (a < 0n)
       a = -a;
@@ -39223,7 +39264,7 @@ symbolicNamespace._proto = {=
     return den < 0n ? [-n, -den] : [n, den];
   }
 
-  // ../core/src/rational.js
+  // ../../../../core/src/rational.js
   var POWERS_OF_5 = Object.freeze({
     16: 5n ** 16n,
     8: 5n ** 8n,
@@ -39913,10 +39954,21 @@ symbolicNamespace._proto = {=
         return Number(numerator) / Number(denominator);
       }
       const magnitude = numerator < 0n ? -numerator : numerator;
-      const shift = 64 - (bitLength(magnitude) - bitLength(denominator));
-      const quotient = shift >= 0 ? (magnitude << BigInt(shift)) / denominator : magnitude / (denominator << BigInt(-shift));
-      const half = Math.trunc(shift / 2);
-      const value = Number(quotient) * 2 ** -half * 2 ** -(shift - half);
+      let exponent = bitLength(magnitude) - bitLength(denominator);
+      if (exponent > 1024)
+        return numerator < 0n ? -Infinity : Infinity;
+      if (exponent < -1075)
+        return numerator < 0n ? -0 : 0;
+      if (exponent >= 0 ? magnitude < denominator << BigInt(exponent) : magnitude << BigInt(-exponent) < denominator)
+        exponent--;
+      const unit = Math.max(-1074, exponent - 52);
+      const n = unit < 0 ? magnitude << BigInt(-unit) : magnitude;
+      const d = unit > 0 ? denominator << BigInt(unit) : denominator;
+      let significand = n / d;
+      const twiceRemainder = n % d * 2n;
+      if (twiceRemainder > d || twiceRemainder === d && significand & 1n)
+        significand++;
+      const value = Number(significand) * 2 ** unit;
       return numerator < 0n ? -value : value;
     }
     toRepeatingDecimal(limit = Rational.MAX_PERIOD_DIGITS, onLimit = "error") {
@@ -40643,7 +40695,7 @@ symbolicNamespace._proto = {=
     }
   }
 
-  // ../core/src/rational-interval.js
+  // ../../../../core/src/rational-interval.js
   function liftPlain(other) {
     const value = plainIntegerOperand(other);
     return value === undefined ? other : new Rational(value);
@@ -41308,7 +41360,7 @@ symbolicNamespace._proto = {=
     }
   }
 
-  // ../core/src/rational-interval-set.js
+  // ../../../../core/src/rational-interval-set.js
   function asRational(value, name) {
     if (value === null)
       return null;
@@ -41628,7 +41680,7 @@ symbolicNamespace._proto = {=
     }
   }
 
-  // ../core/src/range-arithmetic.js
+  // ../../../../core/src/range-arithmetic.js
   var ZERO = Rational.zero;
   var ONE = Rational.one;
   var RESULT_SCHEMA = "ratmath.range-operation-result@1";
@@ -41952,11 +42004,11 @@ symbolicNamespace._proto = {=
     }
   }
   function sameExclusions(left, right) {
-    if (left.length !== right.length)
+    if (!Array.isArray(left) || left.length !== right.length)
       return false;
-    return left.every((entry, index) => {
-      const other = right[index];
-      return entry.reason === other.reason && entry.operand === other.operand && entry.excludedSet.equals(other.excludedSet);
+    return right.every((other, index) => {
+      const entry = left[index];
+      return entry?.reason === other.reason && entry.operand === other.operand && entry.excludedSet instanceof RationalIntervalSet && other.excludedSet.equals(entry.excludedSet);
     });
   }
   function checkRangeOperationResult(candidate, expected = {}) {
@@ -41966,11 +42018,19 @@ symbolicNamespace._proto = {=
     const operation = expected.operation ?? operationName(candidate.operation);
     const operands = expected.operands ?? candidate.operands;
     const parameters = expected.parameters ?? candidate.parameters ?? {};
-    const recomputed = recompute(operation, operands, parameters);
+    let recomputed;
+    try {
+      recomputed = recompute(operation, operands, parameters);
+    } catch (error) {
+      if (!(error instanceof TypeError || error instanceof RangeError))
+        throw error;
+      return Object.freeze({ accepted: false, reason: "claimMismatch", checkedBy: CHECKER_ID });
+    }
     if (!recomputed) {
       return Object.freeze({ accepted: false, reason: "unsupportedRule", checkedBy: CHECKER_ID });
     }
-    const accepted = candidate.range instanceof RationalIntervalSet && candidate.range.equals(recomputed.range) && candidate.domain?.coverage === recomputed.domain.coverage && sameExclusions(candidate.domain?.exclusions || [], recomputed.domain.exclusions);
+    const defined = recomputed.domain.definedInput;
+    const accepted = candidate.operation === recomputed.operation && Array.isArray(candidate.operands) && candidate.operands.length === recomputed.operands.length && recomputed.operands.every((set, i) => candidate.operands[i] instanceof RationalIntervalSet && set.equals(candidate.operands[i])) && candidate.parameters != null && typeof candidate.parameters === "object" && Object.keys(candidate.parameters).length === Object.keys(recomputed.parameters).length && Object.entries(recomputed.parameters).every(([k, v]) => candidate.parameters[k] === v) && candidate.range instanceof RationalIntervalSet && recomputed.range.equals(candidate.range) && candidate.domain?.coverage === recomputed.domain.coverage && (defined === undefined ? !("definedInput" in candidate.domain) : candidate.domain.definedInput instanceof RationalIntervalSet && defined.equals(candidate.domain.definedInput)) && sameExclusions(candidate.domain.exclusions, recomputed.domain.exclusions);
     return Object.freeze({
       accepted,
       reason: accepted ? null : "claimMismatch",
@@ -41980,7 +42040,7 @@ symbolicNamespace._proto = {=
     });
   }
 
-  // ../core/src/fraction.js
+  // ../../../../core/src/fraction.js
   function liftOperand(other) {
     const plain = plainIntegerOperand(other);
     if (plain !== undefined)
@@ -42421,7 +42481,7 @@ symbolicNamespace._proto = {=
     }
   }
 
-  // ../core/src/fraction-interval.js
+  // ../../../../core/src/fraction-interval.js
   class FractionInterval {
     #low;
     #high;
@@ -42534,7 +42594,7 @@ symbolicNamespace._proto = {=
     }
   }
 
-  // ../core/src/integer.js
+  // ../../../../core/src/integer.js
   function liftPlain2(other) {
     const value = plainIntegerOperand(other);
     return value === undefined ? other : new Integer(value);
@@ -42932,7 +42992,7 @@ symbolicNamespace._proto = {=
   Object.defineProperty(Integer.prototype, INTEGER_MARK, { value: true });
   Rational._registerInteger(Integer);
 
-  // ../core/src/certified-approximation.js
+  // ../../../../core/src/certified-approximation.js
   var Relation = Object.freeze({
     LESS: 1,
     EQUAL: 2,
@@ -43402,7 +43462,7 @@ symbolicNamespace._proto = {=
     });
   }
 
-  // ../core/src/type-promotion.js
+  // ../../../../core/src/type-promotion.js
   class TypePromotion {
     constructor() {
       throw new TypeError("TypePromotion is a static utility class");
@@ -43547,7 +43607,7 @@ symbolicNamespace._proto = {=
     }
   }
 
-  // ../core/src/numeral-system.js
+  // ../../../../core/src/numeral-system.js
   var NUMERAL_SYSTEM_SCHEMA = "ratmath.numeral-system@1";
   var NUMERAL_LIMITS = Object.freeze({ tokens: 256, tokenLength: 32, sourceLength: 65536, digits: 4096, bits: 16384 });
   var reserved = /[\s+\-*/^!()[\]:.#~_`?\\]/u;
@@ -43863,7 +43923,7 @@ symbolicNamespace._proto = {=
     }
   }
 
-  // ../core/src/number-parser.js
+  // ../../../../core/src/number-parser.js
   function parseDecimalValue(input) {
     const [numerator, denominator] = parseDecimalParts(input);
     return new Rational(numerator, denominator);
@@ -53837,7 +53897,7 @@ ${formatOutputText(slide, format)}`).join(`
     return value;
   }
   function truth(value) {
-    return value !== null && value !== undefined;
+    return value instanceof Integer && value.value === 1n;
   }
   function bool(value) {
     return value ? new Integer(1n) : null;
@@ -54039,8 +54099,9 @@ ${formatOutputText(slide, format)}`).join(`
     const requestedOperation = nameOf(refinementEntry(normalizedRequest, "operation", null));
     const operationValid = nameOf(refinementEntry(result, "operation", null)) === requestedOperation;
     const capabilityValid = capabilities === null || refinementSupports(capabilities, requestedOperation);
-    const certified = truth(refinementEntry(result, "certified", null));
-    const certificationValid = capabilities === null || !certified || truth(refinementEntry(capabilities, "certified", null));
+    const certification = refinementEntry(result, "certified", null);
+    const certified = truth(certification);
+    const certificationValid = (certification === null || certified) && (capabilities === null || !certified || truth(refinementEntry(capabilities, "certified", null)));
     const approximation = refinementEntry(result, "approximation", null);
     const approximationPresent = !certified || approximation instanceof CertifiedApproximation;
     const approximationConsistent = !certified || approximation instanceof CertifiedApproximation && intervalValid && approximation.enclosure.equals(interval);
@@ -54050,9 +54111,10 @@ ${formatOutputText(slide, format)}`).join(`
     const resultRequestedWidth = refinementEntry(result, "requestedwidth", null);
     const requestedWidthConsistent = (resultRequestedWidth instanceof Integer || resultRequestedWidth instanceof Rational) && asRational3(resultRequestedWidth, "requestedWidth").equals(requestedWidth);
     const widthGoal = intervalValid && intervalWidth(interval).lessThanOrEqual(requestedWidth);
-    const goalMet = truth(refinementEntry(result, "goalmet", null));
-    const goalConsistent = certified ? goalMet === widthGoal && !(["budgetExhausted", "resolutionFloor", "unsupported", "unknown"].includes(status) && goalMet) : !goalMet;
-    const statusConsistent = (status !== "enclosed" || certified && goalMet) && (status !== "approximate" || !certified) && (status !== "unsupported" || !certified);
+    const goal = refinementEntry(result, "goalmet", null);
+    const goalMet = truth(goal);
+    const goalConsistent = (goal === null || goalMet) && (certified ? goalMet === widthGoal && status === "enclosed" === goalMet : !goalMet);
+    const statusConsistent = (status !== "enclosed" || certified && goalMet) && (!["approximate", "unsupported", "unknown"].includes(status) || !certified);
     const evidenceValid = evidenceSatisfies(refinementEntry(result, "evidencelevel", null), refinementEntry(normalizedRequest, "evidencerequired", null));
     const capabilityEvidence = refinementEntry(capabilities, "evidencelevels", null)?.values;
     const actualEvidence = nameOf(refinementEntry(result, "evidencelevel", null));
@@ -54064,7 +54126,7 @@ ${formatOutputText(slide, format)}`).join(`
       for (const key of LIMIT_KEYS) {
         const limit = refinementEntry(requestWork, key, null);
         const observed = limitObserved(work, key);
-        if (limit !== null && observed !== null && exactLessThanOrEqual(observed, limit) !== true) {
+        if (observed !== null && (exactLessThanOrEqual(Rational.zero, observed) !== true || limit !== null && exactLessThanOrEqual(observed, limit) !== true)) {
           workWithinLimits = false;
           break;
         }
@@ -63002,14 +63064,14 @@ ${indentStr})`;
     return `{${entries.join(", ")}}`;
   }
 
-  // ../core/src/time.js
+  // ../../../../core/src/time.js
   var NOT_A_DATE_LIBRARY = "Classroom helpers only: no time zones, daylight saving, leap seconds or historical calendars. " + "For real dates and times use Temporal (or @js-temporal/polyfill), Luxon or date-fns.";
   var quantityFactory = null;
   function _registerQuantityFactory(Q) {
     quantityFactory = Q;
   }
 
-  // ../core/src/units.js
+  // ../../../../core/src/units.js
   var BASE_DIMENSIONS = Object.freeze([
     "Mass",
     "Length",

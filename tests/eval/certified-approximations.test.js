@@ -268,3 +268,27 @@ describe("certified approximations and undecided decisions", () => {
         expect(parseAndEvaluate("{? 0.5? ??- x: [x < 0.55]; 7 }").value).toBe(7n);
     });
 });
+
+it("only affirmative refinement flags and consistent status can certify a result", () => {
+    for (const [certified, goal, status, calls, valid] of [
+        ["1", "1", "enclosed", "1", true],
+        ["?", "1", "enclosed", "1", false],
+        ["0", "1", "enclosed", "1", false],
+        ["1", "?", "enclosed", "1", false],
+        ["1", "1", "goalNotMet", "1", false],
+        ["1", "1", "enclosed", "-1", false],
+        ["1", "_", "unknown", "1", false],
+        ["1", "_", "budgetExhausted", "1", true],
+    ]) {
+        const result = parseAndEvaluate(`
+            req := .RefinementRequest({= width=1/10 }, :refine);
+            iv := ${goal === "_" ? "0:1" : "0:0"};
+            .RefinementCheck({=
+                schema="rix.numerics.enclosure@1",status=:${status},interval=iv,
+                certified=${certified},goalMet=${goal},requestedWidth=1/10,achievedWidth=iv.Width(),
+                approximation=.CertifiedApproximation(0,iv),evidenceLevel=:proof,
+                backend=:demo,operation=:refine,work={= calls=${calls} },diagnostics=[]
+            },req)[:valid]`);
+        expect(result?.value === 1n).toBe(valid);
+    }
+});
