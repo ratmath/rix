@@ -17766,11 +17766,29 @@ NumericsAsInterval(value) -> (value ? :RationalInterval)
   ?: value
   ?_ {; exact = @value ~!: :Rational; exact:exact; };
 
+## A provider may certify enclosures on successful calls while its domain
+## still needs checking. Give composition a sufficient, static guarantee only.
+NumericsDomainKnown(real) -> {?
+    (real[:kind] == :pi || real[:kind] == :eulerGamma) ? 1;
+    real[:kind] == :weightedNthRoot ? {;
+        source = @real[:radicand];
+        NumericsExactOracle(source) && (source[:parameters][:value] >= 0 || .Mod(@real[:degree],2) == 1)
+    };
+    real[:kind] == :naturalLog ? {;
+        source = @real[:input];
+        NumericsExactOracle(source) && source[:parameters][:value] > 0
+    };
+    ({| :naturalExp, :sine, :cosine, :sinc, :arctangent, :erfCore, :normalPDF, :normalCDF |}.Has(real[:kind]))
+      ? NumericsOption(real[:input], "domainknown", 1);
+    _
+};
+
 NumericsAlgorithmCapabilities(real) -> {=
     valueKind=:numericsCapabilities,
     schema="rix.numerics.capabilities@1",
     backend=:numerics,
     representation=real[:kind],
+    domainKnown=NumericsDomainKnown(real),
     denotation=:singleton,
     operations=[:enclose, :refine],
     evidenceLevels=[real[:evidenceLevel]],
@@ -17791,6 +17809,7 @@ NumericsSourceResult(real, requestedWidth, maxCalls, trace) ->
           interval = exact:exact;
           {=
               status=:enclosed,
+              certified=1,
               interval=interval,
               achievedWidth=0,
               approximation=.CertifiedApproximation(exact, interval, {= provider=:numerics, reason=:exactSource }),
@@ -19372,6 +19391,12 @@ NumericsElementaryResult(real, request, interval, work, goalMet, evidence) -> {;
     };
 };
 
+## An uncertified source interval is a placeholder, even when its width is zero.
+NumericsUnknownOperand(real, request, calls) -> NumericsUnknownAlgorithm(
+    real, request, 0:0, {= calls=calls, iterations=0, maxCalls=request[:work][:maxCalls],
+        exhausted=calls >= request[:work][:maxCalls] }, :uncertifiedOperand
+);
+
 NumericsElementaryRefine(real, rawRequest, operation) -> {;
     capabilities = NumericsAlgorithmCapabilities(real);
     request = .RefinementRequest(rawRequest, operation, capabilities);
@@ -19382,6 +19407,7 @@ NumericsElementaryRefine(real, rawRequest, operation) -> {;
     sourceBudget = .Max(0, maxCalls // 3);
     sourceResult = NumericsSourceResult(real[:input], sourceWidth, sourceBudget, request[:trace]);
     sourceCalls = NumericsCalls(sourceResult);
+    sourceResult[:certified] ?_> NumericsUnknownOperand(real, request, sourceCalls);
     sourceInterval = sourceResult[:interval];
     logDomain = real[:kind] == :naturalLog;
     domainResolved = logDomain ?: sourceInterval.Low() > 0 ?_ 1;
@@ -19486,6 +19512,7 @@ NumericsTrigRefine(real, rawRequest, operation) -> {;
     sourceBudget = .Max(0, maxCalls // 2);
     sourceResult = NumericsSourceResult(real[:input], sourceWidth, sourceBudget, request[:trace]);
     sourceCalls = NumericsCalls(sourceResult);
+    sourceResult[:certified] ?_> NumericsUnknownOperand(real, request, sourceCalls);
     sourceInterval = sourceResult[:interval];
     midpoint = sourceInterval.Midpoint();
     radius = sourceInterval.Width() / 2;
@@ -19522,6 +19549,7 @@ NumericsSpecialSeriesRefine(real, rawRequest, operation) -> {;
     sourceBudget = .Max(0, maxCalls // 2);
     sourceResult = NumericsSourceResult(real[:input], sourceWidth, sourceBudget, request[:trace]);
     sourceCalls = NumericsCalls(sourceResult);
+    sourceResult[:certified] ?_> NumericsUnknownOperand(real, request, sourceCalls);
     sourceInterval = sourceResult[:interval];
     midpoint = sourceInterval.Midpoint();
     radius = sourceInterval.Width() / 2;
@@ -19563,6 +19591,7 @@ NumericsLogGammaRefine(real, rawRequest, operation) -> {;
     sourceBudget = .Max(0, maxCalls // 3);
     sourceResult = NumericsSourceResult(real[:input], sourceWidth, sourceBudget, request[:trace]);
     sourceCalls = NumericsCalls(sourceResult);
+    sourceResult[:certified] ?_> NumericsUnknownOperand(real, request, sourceCalls);
     sourceInterval = sourceResult[:interval];
     domainResolved = sourceInterval.Low() > 0;
     domainResolved ?: {;
@@ -19611,6 +19640,7 @@ NumericsGammaRefine(real, rawRequest, operation) -> {;
     sourceBudget = .Max(0, maxCalls//3);
     sourceResult = NumericsSourceResult(real[:input], sourceWidth, sourceBudget, request[:trace]);
     sourceCalls = NumericsCalls(sourceResult);
+    sourceResult[:certified] ?_> NumericsUnknownOperand(real, request, sourceCalls);
     sourceInterval = sourceResult[:interval];
     firstInteger = sourceInterval.Low().Ceil();
     crossesPole = firstInteger <= 0 && firstInteger <= sourceInterval.High();
@@ -19712,6 +19742,7 @@ NumericsPolygammaRefine(real, rawRequest, operation) -> {;
     sourceBudget = .Max(0, maxCalls//3);
     sourceResult = NumericsSourceResult(real[:input], sourceWidth, sourceBudget, request[:trace]);
     sourceCalls = NumericsCalls(sourceResult);
+    sourceResult[:certified] ?_> NumericsUnknownOperand(real, request, sourceCalls);
     sourceInterval = sourceResult[:interval];
     domainResolved = sourceInterval.Low() > 0;
     domainResolved ?: {;
@@ -19765,6 +19796,7 @@ NumericsBetaRefine(real, rawRequest, operation) -> {;
     xResult = NumericsSourceResult(real[:x], sourceWidth, sourceBudget, request[:trace]);
     yResult = NumericsSourceResult(real[:y], sourceWidth, sourceBudget, request[:trace]);
     sourceCalls = NumericsCalls(xResult) + NumericsCalls(yResult);
+    (xResult[:certified] && yResult[:certified]) ?_> NumericsUnknownOperand(real, request, sourceCalls);
     xInterval = xResult[:interval];
     yInterval = yResult[:interval];
     domainResolved = xInterval.Low() > 0 && yInterval.Low() > 0;
@@ -19906,6 +19938,7 @@ NumericsAtan2Refine(real, rawRequest, operation) -> {;
     yResult = NumericsSourceResult(real[:y], sourceWidth, sourceBudget, request[:trace]);
     xResult = NumericsSourceResult(real[:x], sourceWidth, sourceBudget, request[:trace]);
     sourceCalls = NumericsCalls(yResult) + NumericsCalls(xResult);
+    (xResult[:certified] && yResult[:certified]) ?_> NumericsUnknownOperand(real, request, sourceCalls);
     remaining = .Max(0, .Min(maxIterations, maxCalls-sourceCalls));
     bounds = NumericsAtan2RationalIntervalBounds(
         yResult[:interval], xResult[:interval], requestedWidth, remaining
@@ -19948,6 +19981,7 @@ NumericsLambertWRefine(real, rawRequest, operation) -> {;
     sourceBudget = .Max(0, maxCalls // 3);
     sourceResult = NumericsSourceResult(real[:input], sourceWidth, sourceBudget, request[:trace]);
     sourceCalls = NumericsCalls(sourceResult);
+    sourceResult[:certified] ?_> NumericsUnknownOperand(real, request, sourceCalls);
     sourceInterval = sourceResult[:interval];
     remaining = .Max(0, .Min(maxIterations, maxCalls - sourceCalls));
     thresholdExp = NumericsExpRationalBounds(1, requestedWidth/32, .Max(0, remaining//8));
@@ -20005,6 +20039,7 @@ NumericsZetaRefine(real, rawRequest, operation) -> {;
     sourceBudget = .Max(0, maxCalls//3);
     sourceResult = NumericsSourceResult(real[:input], sourceWidth, sourceBudget, request[:trace]);
     sourceCalls = NumericsCalls(sourceResult);
+    sourceResult[:certified] ?_> NumericsUnknownOperand(real, request, sourceCalls);
     sourceInterval = sourceResult[:interval];
     greaterThanOne = sourceInterval.Low() > 1;
     criticalStrip = sourceInterval.Low() > 0 && sourceInterval.High() < 1;
@@ -20097,10 +20132,8 @@ NumericsZetaRefine(real, rawRequest, operation) -> {;
                     );
                     nestedCalls = NumericsCalls(reflected);
                     calls = @sourceCalls+nestedCalls;
-                    ready = NumericsExactOracle(reflectionSource)
-                      || reflected[:certified] == 1;
-                    goalMet = ready
-                      && reflected[:interval].Width() <= @requestedWidth;
+                    reflected[:certified] ?_> NumericsUnknownOperand(@real, @request, calls);
+                    goalMet = reflected[:interval].Width() <= @requestedWidth;
                     NumericsElementaryResult(
                         @real, @request, reflected[:interval], {=
                             calls=calls,
@@ -20137,6 +20170,7 @@ NumericsBesselYRefine(real, rawRequest, operation) -> {;
     sourceBudget = .Max(0, maxCalls//3);
     sourceResult = NumericsSourceResult(real[:input], sourceWidth, sourceBudget, request[:trace]);
     sourceCalls = NumericsCalls(sourceResult);
+    sourceResult[:certified] ?_> NumericsUnknownOperand(real, request, sourceCalls);
     sourceInterval = sourceResult[:interval];
     domainResolved = sourceInterval.Low() > 0;
     domainResolved ?: {;
@@ -20188,6 +20222,7 @@ NumericsBesselIntegerRefine(real, rawRequest, operation) -> {;
     sourceBudget = .Max(0, maxCalls//3);
     sourceResult = NumericsSourceResult(real[:input], sourceWidth, sourceBudget, request[:trace]);
     sourceCalls = NumericsCalls(sourceResult);
+    sourceResult[:certified] ?_> NumericsUnknownOperand(real, request, sourceCalls);
     sourceInterval = sourceResult[:interval];
     domainResolved = NumericsExactOracle(real[:input])
       && (real[:family] == :besselJ || sourceInterval.Low() > 0);
@@ -20243,6 +20278,7 @@ NumericsModifiedBesselRefine(real, rawRequest, operation) -> {;
         real[:input], sourceWidth, sourceBudget, request[:trace]
     );
     sourceCalls = NumericsCalls(sourceResult);
+    sourceResult[:certified] ?_> NumericsUnknownOperand(real, request, sourceCalls);
     sourceInterval = sourceResult[:interval];
     modifiedK = real[:family] == :besselK;
     domainResolved = modifiedK ?: sourceInterval.Low() > 0 ?_ 1;
@@ -20331,6 +20367,7 @@ NumericsNormalFunctionRefine(real, rawRequest, operation) -> {;
         real[:input], sourceWidth, sourceBudget, request[:trace]
     );
     sourceCalls = NumericsCalls(sourceResult);
+    sourceResult[:certified] ?_> NumericsUnknownOperand(real, request, sourceCalls);
     sourceInterval = sourceResult[:interval];
     midpoint = sourceInterval.Midpoint();
     radius = sourceInterval.Width()/2;
@@ -20375,6 +20412,7 @@ NumericsNormalQuantileRefine(real, rawRequest, operation) -> {;
         real[:input], sourceWidth, sourceBudget, request[:trace]
     );
     sourceCalls = NumericsCalls(sourceResult);
+    sourceResult[:certified] ?_> NumericsUnknownOperand(real, request, sourceCalls);
     sourceInterval = sourceResult[:interval];
     domainResolved = sourceInterval.Low() > 0 && sourceInterval.High() < 1;
     domainResolved ?: {;
@@ -20503,6 +20541,7 @@ NumericsInverseTrigRefine(real, rawRequest, operation) -> {;
     sourceBudget = .Max(0, maxCalls // 3);
     sourceResult = NumericsSourceResult(real[:input], sourceWidth, sourceBudget, request[:trace]);
     sourceCalls = NumericsCalls(sourceResult);
+    sourceResult[:certified] ?_> NumericsUnknownOperand(real, request, sourceCalls);
     sourceInterval = sourceResult[:interval];
     domainResolved = restricted
       ?: (sourceInterval.Low() >= -1 && sourceInterval.High() <= 1)
@@ -22903,6 +22942,7 @@ NumericsNthRootRefine(real, rawRequest, operation) -> {;
     sourceBudget = maxCalls // 2;
     sourceResult = NumericsSourceResult(real[:radicand], sourceWidth, sourceBudget, request[:trace]);
     sourceCalls = NumericsCalls(sourceResult);
+    sourceResult[:certified] ?_> NumericsUnknownOperand(real, request, sourceCalls);
     qInterval = sourceResult[:interval];
     exactZero = qInterval.Low() == 0 && qInterval.High() == 0;
     positive = qInterval.Low() >= 0;
@@ -23074,7 +23114,7 @@ NumericsQuadratureRefine(real, rawRequest, operation) -> {;
           evaluated := 0;
           sampleIterations := 0;
           certified := 1;
-          {@ index=0; index < @panels && @calls < @maxCalls;
+          {@ index=0; index < @panels && @calls < @maxCalls && @certified;
              {;
                  point = @real[:lower]+(index+1/2)*@stepWidth;
                  sample = point |> @real[:function];
@@ -23082,17 +23122,16 @@ NumericsQuadratureRefine(real, rawRequest, operation) -> {;
                  sampleResult = NumericsSourceResult(
                      source, @pointWidth, @perSampleBudget, @request[:trace]
                  );
-                 @sum += sampleResult[:interval];
+                 @sum += (sampleResult[:certified] ?: sampleResult[:interval] ?_ 0:0);
                  nestedCalls = NumericsCalls(sampleResult);
                  @calls += 1+nestedCalls;
                  @evaluated += 1;
                  @sampleIterations += nestedCalls;
-                 sampleCertified = NumericsExactOracle(source)
-                   || sampleResult[:certified] == 1;
-                 @certified = @certified && sampleCertified;
+                 @certified = @certified && sampleResult[:certified];
              };
              index += 1
           };
+          certified ?_> NumericsUnknownOperand(@real, @request, calls);
           evaluatedAll = evaluated == panels;
           midpointInterval = stepWidth*sum;
           oriented = @real[:orientation] > 0
@@ -23100,7 +23139,7 @@ NumericsQuadratureRefine(real, rawRequest, operation) -> {;
             ?_ 0-midpointInterval;
           interval = (oriented.Low()-analyticError)
             :(oriented.High()+analyticError);
-          goalMet = certified && evaluatedAll
+          goalMet = evaluatedAll
             && interval.Width() <= @requestedWidth;
           NumericsElementaryResult(@real, @request, interval, {=
               calls=calls,
@@ -27268,8 +27307,13 @@ OracleRefinableSingleton(value) -> {;
     };
 };
 
+## Pending scalar recipes may be composed before a budget resolves their
+## domains. This does not authorize singleton-only consumers such as ToFunnel.
+OracleRecipeOperand(value) ->
+    OracleValue(value) ?: !(OracleCoarseInput(value)) ?_ OracleRefinableSingleton(value);
+
 OracleBridgePair(left, right) ->
-    OracleRefinableSingleton(left) && OracleRefinableSingleton(right) &&
+    OracleRecipeOperand(left) && OracleRecipeOperand(right) &&
     (!OracleExactScalar(left) || !OracleExactScalar(right));
 
 OracleEvidenceRank(level) -> {?
@@ -27449,6 +27493,10 @@ RationalOracle(value, options ?= {= }) -> {;
                            ?_ .Error("Unknown rational oracle procedure");
 };
 
+OracleRecipeProperties(singleton) -> singleton
+    ?: [:range, :existence, :separation, :consistency, :singularity, :closure]
+    ?_ [:range, :consistency];
+
 BuildSourceOracle(source) -> {;
     capabilities = source.NumericsCapabilities();
     valid = capabilities[:certified] &&
@@ -27459,11 +27507,12 @@ BuildSourceOracle(source) -> {;
         valueKind = :oracle,
         schema = "rix.oracle@1",
         kind = :adapter,
+        domainKnown = Option(capabilities, "domainknown", 1),
         constructor = :refinableAdapter,
         procedure = :delegatedRefinement,
         source = source,
         parameters = {= source=source },
-        declaredProperties = [:range, :existence, :separation, :consistency, :singularity, :closure],
+        declaredProperties = OracleRecipeProperties(Option(capabilities, "domainknown", 1)),
         provenance = {=
             plugin=:oracle,
             version=2,
@@ -27486,43 +27535,73 @@ OracleFrom(value) -> {?
     .Error("Oracle conversion requires an exact scalar or certified refinable singleton; Float and finite set enclosures require explicit interpretation")
 };
 
-## Track fixed set images separately from computational uncertainty. Never
-## infer a resolution floor from a provisional, budget-limited enclosure.
-OracleCoarseInput(real) -> real[:kind] == :coarse || (real[:kind] == :arithmetic && real[:coarseInput]);
+## A bound can prove separation from zero without describing the exact image.
+## Construction never asks a provider to refine or uses a budget-limited result.
+OracleCoarseInput(real) -> {?
+    real[:kind] == :coarse ? real[:parameters][:interval].Width() > 0;
+    real[:kind] == :arithmetic ? real[:coarseInput];
+    _
+};
+
+OracleDomainKnown(real) -> Option(real, "domainknown", 1);
 
 OracleFixedInterval(real) -> {?
     real[:kind] == :coarse ? real[:parameters][:interval];
-    real[:constructor] == :rational ? OraclePointRefinement(real[:parameters][:value], 1)[:interval];
+    real[:constructor] == :rational ? real[:parameters][:value]:real[:parameters][:value];
     real[:kind] == :arithmetic ? real[:fixedInterval];
     _
 };
 
-OracleFixedImage(operation, a, b) -> {;
-    left = OracleFixedInterval(a);
-    right = b == _ ?: _ ?_ OracleFixedInterval(b);
-    left != _ ?_> _;
-    b == _ || right != _ ?_> _;
-    operation != :div || !right.ContainsZero() ?_> _;
-    operation == :pow ?: {;
-        @b[:constructor] == :rational ?_> _;
-        power = @b[:parameters][:value] ~!: :Rational;
-        power.Denominator() == 1 ?_> _;
-        power > 0 || !(@left.ContainsZero()) ?_> _;
-        OracleCombineIntervals(:pow, @left, @right, power.Numerator())
-    } ?_ OracleCombineIntervals(operation, left, right)
+OracleBounds(real) -> {?
+    real[:kind] == :arithmetic ? real[:bounds];
+    real[:kind] == :testingRoot ? real[:parameters][:domain];
+    (real[:kind] == :funnel && real[:source][:kind] == :newtonNthRoot) ? {;
+        ## For positive q the root lies between 1 and q.
+        q = @real[:source][:radicand];
+        .Min(1,q):.Max(1,q)
+    };
+    OracleFixedInterval(real)
+};
+
+OracleIntegerExponent(real) -> {;
+    real[:constructor] == :rational ?_> _;
+    power = real[:parameters][:value] ~!: :Rational;
+    power.Denominator() == 1 ?: power.Numerator() ?_ _
+};
+
+OracleSeparated(interval) -> interval != _ && !(interval.ContainsZero());
+OracleZeroPoint(interval) -> interval != _ && interval.Low() == 0 && interval.High() == 0;
+
+OracleArithmeticBounds(operation, left, right, exponent) -> {?
+    ## A defined operand can lack rational bounds, e.g. a provider adapter.
+    (operation == :mul && (OracleZeroPoint(left) || OracleZeroPoint(right))) ? 0:0;
+    (left == _ || (right == _ && operation != :neg && operation != :abs)) ? _;
+    OracleCombineIntervals(operation, left, right, exponent)
 };
 
 BuildArithmeticOracle(operation, left, right ?= _) -> {;
     unary = right == _;
     a = OracleFrom(left);
     b = unary ?: _ ?_ OracleFrom(right);
-    coarse = OracleCoarseInput(a) || (!unary && OracleCoarseInput(b));
-    fixed = coarse ?: OracleFixedImage(operation, a, b) ?_ _;
+    lhs = OracleBounds(a);
+    rhs = unary ?: _ ?_ OracleBounds(b);
+    exponent = operation == :pow ?: OracleIntegerExponent(b) ?_ _;
+    domainKnown = OracleDomainKnown(a) && (unary || OracleDomainKnown(b)) &&
+      (operation != :div || OracleSeparated(rhs)) &&
+      (operation != :pow || (exponent != _ && (exponent > 0 || OracleSeparated(lhs))));
+    bounds = domainKnown ?: OracleArithmeticBounds(operation, lhs, rhs, exponent) ?_ _;
+    ## A point bound proves a constant image even if an input has no fixed interval.
+    fixed = (bounds != _ && (bounds.Width() == 0 ||
+      (OracleFixedInterval(a) != _ && (unary || OracleFixedInterval(b) != _)))) ?: bounds ?_ _;
+    coarse = (OracleCoarseInput(a) || (!unary && OracleCoarseInput(b))) &&
+      (fixed == _ || fixed.Width() > 0);
     real = {=
         valueKind = :oracle,
         schema = "rix.oracle@1",
         kind = :arithmetic,
-        coarseInput = coarse && (fixed == _ || fixed.Width() > 0),
+        domainKnown = domainKnown,
+        bounds = bounds,
+        coarseInput = coarse,
         fixedInterval = fixed,
         constructor = :arithmetic,
         procedure = :intervalRefinement,
@@ -27530,7 +27609,7 @@ BuildArithmeticOracle(operation, left, right ?= _) -> {;
         left = a,
         right = b,
         parameters = {= operation=operation, left=a, right=b },
-        declaredProperties = coarse ?: [:range, :consistency] ?_ [:range, :existence, :separation, :consistency, :singularity, :closure],
+        declaredProperties = OracleRecipeProperties(domainKnown && !coarse),
         provenance = {= plugin=:oracle, version=2, source=:arithmeticRecipe, operation=operation }
     };
     real._proto = {=
@@ -27686,7 +27765,7 @@ OracleCertifiedRefinableSource(source, label ?= "Oracle funnel source") -> {;
     valid = capabilities[:certified] &&
       capabilities[:arbitraryRefinement] &&
       capabilities[:denotation] == :singleton;
-    valid ?: capabilities
+    (valid && Option(capabilities, "domainknown", 1)) ?: capabilities
       ?_ .Error(@"@{label} must be a certified arbitrarily refinable singleton provider");
 };
 
@@ -27970,7 +28049,9 @@ BuildCoarseOracle(interval, eta, options ?= {= }) -> {;
         procedure=:etaThreshold,
         parameters={= interval=exactInterval, eta=threshold },
         eta=threshold,
-        declaredProperties=[:range, :etaCertainty, :etaSeparation, :etaDisjointness, :etaConsistency],
+        declaredProperties=exactInterval.Width() == 0
+          ?: [:range, :existence, :separation, :consistency, :singularity, :closure]
+          ?_ [:range, :etaCertainty, :etaSeparation, :etaDisjointness, :etaConsistency],
         choicePolicy=:single,
         provenance={= plugin=:oracle, version=2, source=:coarseInterval, eta=threshold }
     };
@@ -28436,7 +28517,7 @@ OracleOperandRefinement(real, requestedWidth, maxCalls, trace) ->
 OracleAbsInterval(interval) -> {;
     exact = AsInterval(interval);
     exact.ContainsZero()
-      ?: 0:(.Max((-exact.Low()), exact.High()))
+      ?: 0:(.Max(-(exact.Low()), exact.High()))
       ?_ (.Min(exact.Low().Abs(), exact.High().Abs())):(.Max(exact.Low().Abs(), exact.High().Abs()));
 };
 
@@ -28495,14 +28576,9 @@ OracleRefineArithmetic(real, options) -> {;
     ## protocol. It cannot participate in interval arithmetic.
     leftResult[:certified] ?_> OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, keepTrace, leftResult, rightResult, :uncertifiedLeftOperand);
     unary || rightResult[:certified] ?_> OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, keepTrace, leftResult, rightResult, :uncertifiedRightOperand);
-    exponentValue = (operation == :pow && real[:right][:constructor] == :rational)
-      ?: real[:right][:parameters][:value] ~!: :Rational
-      ?_ _;
-    exponent = operation == :pow
-      ?: ((exponentValue != _ && exponentValue.Denominator() == 1)
-           ?: exponentValue.Numerator()
-           ?_ .Error("Oracle powers currently require an exact Integer exponent"))
-      ?_ _;
+    exponent = operation == :pow ?: OracleIntegerExponent(real[:right]) ?_ _;
+    operation != :pow || exponent != _
+      ?_> .Error("Oracle powers currently require an exact Integer exponent");
     operation != :pow || exponent > 0 || !(leftResult[:interval].ContainsZero())
       ?_> OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, keepTrace, leftResult, rightResult, :baseNotSeparatedFromZero);
     domainResolved = operation != :div || !(rightResult[:interval].ContainsZero());
@@ -28597,19 +28673,21 @@ OracleNumericsCapabilities(real) -> {;
                 ?: [real[:source][:evidenceLevel]]
                 ?_ [:constructorGuarantee])));
     coarse = OracleCoarseInput(real);
+    singleton = !coarse && OracleDomainKnown(real);
     fixed = coarse ?: OracleFixedInterval(real) ?_ _;
     {=
         valueKind = :numericsCapabilities,
         schema = "rix.numerics.capabilities@1",
         backend = :oracle,
         representation = selectedRepresentation,
-        denotation = coarse ?: :coarseCompatibilityClass ?_ :singleton,
+        domainKnown = OracleDomainKnown(real),
+        denotation = coarse ?: :coarseCompatibilityClass ?_ (singleton ?: :singleton ?_ :unknown),
         operations = [:enclose, :refine],
         evidenceLevels = selectedEvidenceLevels,
         certified = 1,
-        arbitraryRefinement = coarse ?: _ ?_ 1,
+        arbitraryRefinement = singleton,
         deterministic = 1,
-        minimumWidth = fixed != _ ?: fixed.Width() ?_ 0,
+        minimumWidth = singleton ?: 0 ?_ (fixed != _ ?: fixed.Width() ?_ _),
         maxCalls = 100000,
         maxIterations = 100000,
         provider = real[:provenance]
@@ -28672,11 +28750,11 @@ OracleProtocolEnclose(real, request ?= {= }, operation ?= :refine) -> {;
         POW=[{=
             name=:CertifiedRealOraclePow,
             priority=100,
-            prep=(x,y)->OracleRefinableSingleton(x) && !OracleExactScalar(x) && (y ? :Integer),
+            prep=(x,y)->OracleRecipeOperand(x) && !OracleExactScalar(x) && (y ? :Integer),
             impl=(x,y)->OracleOperation(:pow,x,y)
         }],
-        NEG=[{= name=:CertifiedRealOracleNeg, priority=100, prep=(x)->OracleRefinableSingleton(x) && !OracleExactScalar(x), impl=(x)->OracleOperation(:neg,x) }],
-        ABS=[{= name=:CertifiedRealOracleAbs, priority=100, prep=(x)->OracleRefinableSingleton(x) && !OracleExactScalar(x), impl=(x)->OracleOperation(:abs,x) }]
+        NEG=[{= name=:CertifiedRealOracleNeg, priority=100, prep=(x)->OracleRecipeOperand(x) && !OracleExactScalar(x), impl=(x)->OracleOperation(:neg,x) }],
+        ABS=[{= name=:CertifiedRealOracleAbs, priority=100, prep=(x)->OracleRecipeOperand(x) && !OracleExactScalar(x), impl=(x)->OracleOperation(:abs,x) }]
     }
 });
 

@@ -491,4 +491,100 @@ describe("composed oracle guarantees", () => {
         expect(run("(.oracle.Operation(:pow,c,0)).NumericsCapabilities()[:denotation]").value).toBe("singleton");
         expect(run("(.oracle.Add(c,.oracle.NthRoot(2,2))).NumericsCapabilities()[:arbitraryRefinement]")).toBeNull();
     });
+
+    test("nested zero products agree with refinement, declarations and singleton consumers", () => {
+        const ctx = runtime();
+        const run = (s) => parseAndEvaluate(s, ctx);
+        run(`.Plugin.Load("oracle"); c := .oracle.Coarse((2/5):(3/5),1/10);
+            s := .oracle.Add(c,.oracle.NthRoot(2,2));
+            z := .oracle.Multiply(0,s);`);
+        for (const expr of ["z", ".oracle.Multiply(s,0)", ".oracle.Multiply(c,0)",
+            ".oracle.Multiply(.oracle.Subtract(1,1),s)", ".oracle.Multiply(s,z)",
+            ".oracle.Negate(.oracle.Operation(:abs,z))", ".oracle.Divide(0,s)"]) {
+            const value = run(`v := ${expr}`);
+            const cap = run("v.NumericsCapabilities()");
+            expect(textValue(entry(cap, "denotation"))).toBe("singleton");
+            expect(entry(cap, "arbitraryRefinement").value).toBe(1n);
+            expect(entry(cap, "minimumWidth").toString()).toBe("0");
+            expect(entry(value, "coarseInput")).toBeNull();
+            expect(entry(value, "fixedInterval").toString()).toBe("0:0");
+            expect(entry(value, "declaredProperties").values.map(textValue)).toContain("singularity");
+            const result = run("v.Refine({= maxCalls=0 })");
+            expect(entry(result, "certified").value).toBe(1n);
+            expect(textValue(entry(result, "status"))).toBe("enclosed");
+            expect(entry(result, "interval").toString()).toBe("0:0");
+        }
+        const funnel = run(".oracle.FunnelRefine(.oracle.ToFunnel(z),{= maxCalls=1 })");
+        expect(entry(funnel, "interval").toString()).toBe("0:0");
+        expect(run("(z+3).Refine()[:interval]").toString()).toBe("3:3");
+        expect(run(".oracle.Add(z,c).NumericsCapabilities()[:minimumWidth]").toString()).toBe("1/5");
+    });
+
+    test("only fixed images supply a floor and point intervals are singletons", () => {
+        const ctx = runtime();
+        const run = (s) => parseAndEvaluate(s, ctx);
+        run(`.Plugin.Load("oracle"); c := .oracle.Coarse((2/5):(3/5),1/10);
+            s := .oracle.Add(c,.oracle.NthRoot(2,2));
+            u := .oracle.Operation(:pow,s,0);
+            p := .oracle.Coarse(2:2,1);`);
+        expect(run("u[:fixedInterval]").toString()).toBe("1:1");
+        expect(run("u.Refine()[:interval]").toString()).toBe("1:1");
+        expect(run("u.NumericsCapabilities()[:arbitraryRefinement]").value).toBe(1n);
+        expect(run("p.NumericsCapabilities()[:denotation]").value).toBe("singleton");
+        expect(run("p.NumericsCapabilities()[:arbitraryRefinement]").value).toBe(1n);
+        expect(run(".oracle.Add(p,c).NumericsCapabilities()[:minimumWidth]").toString()).toBe("1/5");
+        for (const expr of ["s", ".oracle.Negate(s)", ".oracle.Multiply(s,2)"]) {
+            const value = run(`v := ${expr}`);
+            expect(entry(value, "fixedInterval")).toBeNull();
+            expect(entry(value, "declaredProperties").values.map(textValue)).not.toContain("singularity");
+            expect(run("v.NumericsCapabilities()[:minimumWidth]")).toBeNull();
+            expect(run("v.NumericsCapabilities()[:arbitraryRefinement]")).toBeNull();
+            expect(run("v.Refine({= maxCalls=0 })[:status]").value).toBe("budgetExhausted");
+            expect(() => run(".oracle.ToFunnel(v)")).toThrow(/singleton/);
+        }
+    });
+
+    test("zero cannot erase an unresolved division or power domain", () => {
+        const ctx = runtime();
+        const run = (s) => parseAndEvaluate(s, ctx);
+        run(`.Plugin.Load("oracle"); c := .oracle.Coarse((-1):1,1);
+            q := .oracle.Reciprocal(.oracle.Subtract(.oracle.NthRoot(2,2),7/5));`);
+        for (const expr of [".oracle.Divide(0,c)", ".oracle.Operation(:pow,c,0)",
+            ".oracle.Multiply(0,.oracle.Reciprocal(c))",
+            ".oracle.Multiply(.oracle.Operation(:pow,c,-1),0)",
+            ".oracle.Multiply(0,.oracle.Add(c,.oracle.Divide(1,0)))",
+            ".oracle.Multiply(.oracle.Add(c,q),0)", "0*(q+1)", ".oracle.Multiply(0,q)"]) {
+            const value = run(`v := ${expr}`);
+            expect(entry(value, "fixedInterval")).toBeNull();
+            expect(run("v.NumericsCapabilities()[:arbitraryRefinement]")).toBeNull();
+            expect(() => run(".oracle.ToFunnel(v)")).toThrow(/singleton/);
+            const result = run("v.Refine({= maxCalls=1 })");
+            expect(textValue(entry(result, "status"))).toBe("unknown");
+            expect(entry(result, "certified")).toBeNull();
+            expect(entry(result, "approximation")).toBeNull();
+        }
+        const resolved = run("v.Refine({= maxCalls=10 })");
+        expect(entry(resolved, "certified").value).toBe(1n);
+        expect(entry(resolved, "interval").toString()).toBe("0:0");
+    });
+
+    test("Numerics adapters preserve unresolved domains through a zero product", () => {
+        const ctx = runtime();
+        const run = (s) => parseAndEvaluate(s, ctx);
+        run(`.Plugin.Load("numerics"); c := .oracle.Coarse((2/5):(3/5),1/10);
+            bad := .oracle.Divide(1,0);
+            z := .oracle.Multiply(0,.oracle.Add(c,.numerics.Sqrt(2)));`);
+        expect(run("z.NumericsCapabilities()[:denotation]").value).toBe("singleton");
+        expect(run("z.Refine()[:interval]").toString()).toBe("0:0");
+        for (const expr of ["Sqrt(-1)", "Log(-1)", "Sqrt(bad)", "Sin(bad)", "Exp(bad)",
+            "Atan2(bad,1)", "Quadrature(x->.oracle.Divide(1,0),0,1,{= secondDerivativeBound=1 })"]) {
+            const value = run(`v := .oracle.Multiply(0,.oracle.Add(c,.numerics.${expr}))`);
+            expect(entry(value, "fixedInterval")).toBeNull();
+            expect(run("v.NumericsCapabilities()[:arbitraryRefinement]")).toBeNull();
+            const result = run("v.Refine({= maxCalls=10 })");
+            expect(textValue(entry(result, "status"))).toBe("unknown");
+            expect(entry(result, "certified")).toBeNull();
+            expect(entry(result, "approximation")).toBeNull();
+        }
+    });
 });

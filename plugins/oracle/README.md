@@ -85,8 +85,8 @@ protocol; a bare sequence is rejected.
 
 ## Coarse eta resolution
 
-A coarse Oracle explicitly denotes a compatibility class rather than one
-arbitrarily refinable singleton:
+A positive-width coarse Oracle denotes a compatibility class. A point
+interval denotes an arbitrarily refinable singleton.
 
 ```rix
 coarse := .oracle.Coarse((2/5):(3/5), 1/10);
@@ -99,6 +99,13 @@ When a request is finer than that fixed certified interval,
 `:etaResolutionFloor` diagnostics. Its work record is not exhausted. This is
 different from `:budgetExhausted`, where a refinable procedure could have
 continued with more resources.
+
+Use the named arithmetic operations with coarse inputs. For example,
+`.oracle.Multiply(0,.oracle.Add(coarse,.oracle.NthRoot(2,2)))` has the fixed
+image `0:0` and can be passed to `.oracle.ToFunnel`. The sum alone stays
+coarse with `minimumWidth=_` because its exact rational image is unavailable.
+A zero factor cannot resolve an undefined operand. When separation from
+zero is pending, try `.oracle.Refine` with a larger budget.
 
 ## Phase 3 ordering, arithmetic, and evidence
 
