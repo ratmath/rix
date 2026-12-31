@@ -50,8 +50,13 @@ OracleRefinableSingleton(value) -> {;
     };
 };
 
+## Pending scalar recipes may be composed before a budget resolves their
+## domains. This does not authorize singleton-only consumers such as ToFunnel.
+OracleRecipeOperand(value) ->
+    OracleValue(value) ?: !(OracleCoarseInput(value)) ?_ OracleRefinableSingleton(value);
+
 OracleBridgePair(left, right) ->
-    OracleRefinableSingleton(left) && OracleRefinableSingleton(right) &&
+    OracleRecipeOperand(left) && OracleRecipeOperand(right) &&
     (!OracleExactScalar(left) || !OracleExactScalar(right));
 
 OracleEvidenceRank(level) -> {?
@@ -231,6 +236,10 @@ RationalOracle(value, options ?= {= }) -> {;
                            ?_ .Error("Unknown rational oracle procedure");
 };
 
+OracleRecipeProperties(singleton) -> singleton
+    ?: [:range, :existence, :separation, :consistency, :singularity, :closure]
+    ?_ [:range, :consistency];
+
 BuildSourceOracle(source) -> {;
     capabilities = source.NumericsCapabilities();
     valid = capabilities[:certified] &&
@@ -241,11 +250,12 @@ BuildSourceOracle(source) -> {;
         valueKind = :oracle,
         schema = "rix.oracle@1",
         kind = :adapter,
+        domainKnown = Option(capabilities, "domainknown", 1),
         constructor = :refinableAdapter,
         procedure = :delegatedRefinement,
         source = source,
         parameters = {= source=source },
-        declaredProperties = [:range, :existence, :separation, :consistency, :singularity, :closure],
+        declaredProperties = OracleRecipeProperties(Option(capabilities, "domainknown", 1)),
         provenance = {=
             plugin=:oracle,
             version=2,
@@ -268,43 +278,73 @@ OracleFrom(value) -> {?
     .Error("Oracle conversion requires an exact scalar or certified refinable singleton; Float and finite set enclosures require explicit interpretation")
 };
 
-## Track fixed set images separately from computational uncertainty. Never
-## infer a resolution floor from a provisional, budget-limited enclosure.
-OracleCoarseInput(real) -> real[:kind] == :coarse || (real[:kind] == :arithmetic && real[:coarseInput]);
+## A bound can prove separation from zero without describing the exact image.
+## Construction never asks a provider to refine or uses a budget-limited result.
+OracleCoarseInput(real) -> {?
+    real[:kind] == :coarse ? real[:parameters][:interval].Width() > 0;
+    real[:kind] == :arithmetic ? real[:coarseInput];
+    _
+};
+
+OracleDomainKnown(real) -> Option(real, "domainknown", 1);
 
 OracleFixedInterval(real) -> {?
     real[:kind] == :coarse ? real[:parameters][:interval];
-    real[:constructor] == :rational ? OraclePointRefinement(real[:parameters][:value], 1)[:interval];
+    real[:constructor] == :rational ? real[:parameters][:value]:real[:parameters][:value];
     real[:kind] == :arithmetic ? real[:fixedInterval];
     _
 };
 
-OracleFixedImage(operation, a, b) -> {;
-    left = OracleFixedInterval(a);
-    right = b == _ ?: _ ?_ OracleFixedInterval(b);
-    left != _ ?_> _;
-    b == _ || right != _ ?_> _;
-    operation != :div || !right.ContainsZero() ?_> _;
-    operation == :pow ?: {;
-        @b[:constructor] == :rational ?_> _;
-        power = @b[:parameters][:value] ~!: :Rational;
-        power.Denominator() == 1 ?_> _;
-        power > 0 || !(@left.ContainsZero()) ?_> _;
-        OracleCombineIntervals(:pow, @left, @right, power.Numerator())
-    } ?_ OracleCombineIntervals(operation, left, right)
+OracleBounds(real) -> {?
+    real[:kind] == :arithmetic ? real[:bounds];
+    real[:kind] == :testingRoot ? real[:parameters][:domain];
+    (real[:kind] == :funnel && real[:source][:kind] == :newtonNthRoot) ? {;
+        ## For positive q the root lies between 1 and q.
+        q = @real[:source][:radicand];
+        .Min(1,q):.Max(1,q)
+    };
+    OracleFixedInterval(real)
+};
+
+OracleIntegerExponent(real) -> {;
+    real[:constructor] == :rational ?_> _;
+    power = real[:parameters][:value] ~!: :Rational;
+    power.Denominator() == 1 ?: power.Numerator() ?_ _
+};
+
+OracleSeparated(interval) -> interval != _ && !(interval.ContainsZero());
+OracleZeroPoint(interval) -> interval != _ && interval.Low() == 0 && interval.High() == 0;
+
+OracleArithmeticBounds(operation, left, right, exponent) -> {?
+    ## A defined operand can lack rational bounds, e.g. a provider adapter.
+    (operation == :mul && (OracleZeroPoint(left) || OracleZeroPoint(right))) ? 0:0;
+    (left == _ || (right == _ && operation != :neg && operation != :abs)) ? _;
+    OracleCombineIntervals(operation, left, right, exponent)
 };
 
 BuildArithmeticOracle(operation, left, right ?= _) -> {;
     unary = right == _;
     a = OracleFrom(left);
     b = unary ?: _ ?_ OracleFrom(right);
-    coarse = OracleCoarseInput(a) || (!unary && OracleCoarseInput(b));
-    fixed = coarse ?: OracleFixedImage(operation, a, b) ?_ _;
+    lhs = OracleBounds(a);
+    rhs = unary ?: _ ?_ OracleBounds(b);
+    exponent = operation == :pow ?: OracleIntegerExponent(b) ?_ _;
+    domainKnown = OracleDomainKnown(a) && (unary || OracleDomainKnown(b)) &&
+      (operation != :div || OracleSeparated(rhs)) &&
+      (operation != :pow || (exponent != _ && (exponent > 0 || OracleSeparated(lhs))));
+    bounds = domainKnown ?: OracleArithmeticBounds(operation, lhs, rhs, exponent) ?_ _;
+    ## A point bound proves a constant image even if an input has no fixed interval.
+    fixed = (bounds != _ && (bounds.Width() == 0 ||
+      (OracleFixedInterval(a) != _ && (unary || OracleFixedInterval(b) != _)))) ?: bounds ?_ _;
+    coarse = (OracleCoarseInput(a) || (!unary && OracleCoarseInput(b))) &&
+      (fixed == _ || fixed.Width() > 0);
     real = {=
         valueKind = :oracle,
         schema = "rix.oracle@1",
         kind = :arithmetic,
-        coarseInput = coarse && (fixed == _ || fixed.Width() > 0),
+        domainKnown = domainKnown,
+        bounds = bounds,
+        coarseInput = coarse,
         fixedInterval = fixed,
         constructor = :arithmetic,
         procedure = :intervalRefinement,
@@ -312,7 +352,7 @@ BuildArithmeticOracle(operation, left, right ?= _) -> {;
         left = a,
         right = b,
         parameters = {= operation=operation, left=a, right=b },
-        declaredProperties = coarse ?: [:range, :consistency] ?_ [:range, :existence, :separation, :consistency, :singularity, :closure],
+        declaredProperties = OracleRecipeProperties(domainKnown && !coarse),
         provenance = {= plugin=:oracle, version=2, source=:arithmeticRecipe, operation=operation }
     };
     real._proto = {=
@@ -468,7 +508,7 @@ OracleCertifiedRefinableSource(source, label ?= "Oracle funnel source") -> {;
     valid = capabilities[:certified] &&
       capabilities[:arbitraryRefinement] &&
       capabilities[:denotation] == :singleton;
-    valid ?: capabilities
+    (valid && Option(capabilities, "domainknown", 1)) ?: capabilities
       ?_ .Error(@"@{label} must be a certified arbitrarily refinable singleton provider");
 };
 
@@ -752,7 +792,9 @@ BuildCoarseOracle(interval, eta, options ?= {= }) -> {;
         procedure=:etaThreshold,
         parameters={= interval=exactInterval, eta=threshold },
         eta=threshold,
-        declaredProperties=[:range, :etaCertainty, :etaSeparation, :etaDisjointness, :etaConsistency],
+        declaredProperties=exactInterval.Width() == 0
+          ?: [:range, :existence, :separation, :consistency, :singularity, :closure]
+          ?_ [:range, :etaCertainty, :etaSeparation, :etaDisjointness, :etaConsistency],
         choicePolicy=:single,
         provenance={= plugin=:oracle, version=2, source=:coarseInterval, eta=threshold }
     };
@@ -1218,7 +1260,7 @@ OracleOperandRefinement(real, requestedWidth, maxCalls, trace) ->
 OracleAbsInterval(interval) -> {;
     exact = AsInterval(interval);
     exact.ContainsZero()
-      ?: 0:(.Max((-exact.Low()), exact.High()))
+      ?: 0:(.Max(-(exact.Low()), exact.High()))
       ?_ (.Min(exact.Low().Abs(), exact.High().Abs())):(.Max(exact.Low().Abs(), exact.High().Abs()));
 };
 
@@ -1277,14 +1319,9 @@ OracleRefineArithmetic(real, options) -> {;
     ## protocol. It cannot participate in interval arithmetic.
     leftResult[:certified] ?_> OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, keepTrace, leftResult, rightResult, :uncertifiedLeftOperand);
     unary || rightResult[:certified] ?_> OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, keepTrace, leftResult, rightResult, :uncertifiedRightOperand);
-    exponentValue = (operation == :pow && real[:right][:constructor] == :rational)
-      ?: real[:right][:parameters][:value] ~!: :Rational
-      ?_ _;
-    exponent = operation == :pow
-      ?: ((exponentValue != _ && exponentValue.Denominator() == 1)
-           ?: exponentValue.Numerator()
-           ?_ .Error("Oracle powers currently require an exact Integer exponent"))
-      ?_ _;
+    exponent = operation == :pow ?: OracleIntegerExponent(real[:right]) ?_ _;
+    operation != :pow || exponent != _
+      ?_> .Error("Oracle powers currently require an exact Integer exponent");
     operation != :pow || exponent > 0 || !(leftResult[:interval].ContainsZero())
       ?_> OracleUnresolvedArithmetic(real, requestedWidth, maxCalls, calls, keepTrace, leftResult, rightResult, :baseNotSeparatedFromZero);
     domainResolved = operation != :div || !(rightResult[:interval].ContainsZero());
@@ -1379,19 +1416,21 @@ OracleNumericsCapabilities(real) -> {;
                 ?: [real[:source][:evidenceLevel]]
                 ?_ [:constructorGuarantee])));
     coarse = OracleCoarseInput(real);
+    singleton = !coarse && OracleDomainKnown(real);
     fixed = coarse ?: OracleFixedInterval(real) ?_ _;
     {=
         valueKind = :numericsCapabilities,
         schema = "rix.numerics.capabilities@1",
         backend = :oracle,
         representation = selectedRepresentation,
-        denotation = coarse ?: :coarseCompatibilityClass ?_ :singleton,
+        domainKnown = OracleDomainKnown(real),
+        denotation = coarse ?: :coarseCompatibilityClass ?_ (singleton ?: :singleton ?_ :unknown),
         operations = [:enclose, :refine],
         evidenceLevels = selectedEvidenceLevels,
         certified = 1,
-        arbitraryRefinement = coarse ?: _ ?_ 1,
+        arbitraryRefinement = singleton,
         deterministic = 1,
-        minimumWidth = fixed != _ ?: fixed.Width() ?_ 0,
+        minimumWidth = singleton ?: 0 ?_ (fixed != _ ?: fixed.Width() ?_ _),
         maxCalls = 100000,
         maxIterations = 100000,
         provider = real[:provenance]
@@ -1454,11 +1493,11 @@ OracleProtocolEnclose(real, request ?= {= }, operation ?= :refine) -> {;
         POW=[{=
             name=:CertifiedRealOraclePow,
             priority=100,
-            prep=(x,y)->OracleRefinableSingleton(x) && !OracleExactScalar(x) && (y ? :Integer),
+            prep=(x,y)->OracleRecipeOperand(x) && !OracleExactScalar(x) && (y ? :Integer),
             impl=(x,y)->OracleOperation(:pow,x,y)
         }],
-        NEG=[{= name=:CertifiedRealOracleNeg, priority=100, prep=(x)->OracleRefinableSingleton(x) && !OracleExactScalar(x), impl=(x)->OracleOperation(:neg,x) }],
-        ABS=[{= name=:CertifiedRealOracleAbs, priority=100, prep=(x)->OracleRefinableSingleton(x) && !OracleExactScalar(x), impl=(x)->OracleOperation(:abs,x) }]
+        NEG=[{= name=:CertifiedRealOracleNeg, priority=100, prep=(x)->OracleRecipeOperand(x) && !OracleExactScalar(x), impl=(x)->OracleOperation(:neg,x) }],
+        ABS=[{= name=:CertifiedRealOracleAbs, priority=100, prep=(x)->OracleRecipeOperand(x) && !OracleExactScalar(x), impl=(x)->OracleOperation(:abs,x) }]
     }
 });
 

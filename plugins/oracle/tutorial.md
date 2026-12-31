@@ -123,8 +123,8 @@ alternatives.Map((item) -> item[:status]);
 
 ## Arithmetic and certified adapters
 
-Oracle arithmetic keeps an immutable recipe and materializes exact rational
-intervals only when a width is requested:
+Oracle arithmetic keeps an immutable recipe. Construction tracks available
+rational bounds, and a width request triggers refinement.
 
 ```rix
 .Plugin.Load("oracle");
@@ -178,8 +178,7 @@ cauchyReal := .oracle.Cauchy(sequence);
 
 ## Coarse oracles
 
-A coarse Oracle knows a fixed exact interval at eta resolution, but does not
-pretend to denote one arbitrarily refinable singleton:
+A coarse Oracle with a positive-width interval has a fixed resolution floor.
 
 ```rix
 .Plugin.Load("oracle");

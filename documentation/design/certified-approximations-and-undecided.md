@@ -521,11 +521,33 @@ Zero and the undecided value `?` cannot certify an enclosure. A result marked
 interval exists only to give the record a consistent shape. A budget-limited
 certified enclosure remains usable when it proves the requested relation.
 
-A coarse input describes a set. Composing it with an exact number can leave
-a positive resolution floor. For example, translating [2/5, 3/5] by one
-gives [7/5, 8/5] with width 1/5. Multiplication by zero collapses the image
-to a singleton. When the image width cannot be established, consult
-`denotation` and `arbitraryRefinement` before interpreting `minimumWidth`.
+A coarse input describes a closed interval. Translating [2/5, 3/5] by one
+gives [7/5, 8/5] with a fixed resolution floor of 1/5. A point interval
+already denotes a singleton. Arithmetic classifies the resulting image,
+including constants produced by nested recipes.
+
+```rix
+.Plugin.Load("oracle");
+c := .oracle.Coarse((2/5):(3/5),1/10);
+s := .oracle.Add(c,.oracle.NthRoot(2,2));
+z := .oracle.Multiply(0,s);
+z.NumericsCapabilities()[:denotation] ##@ == :singleton;
+z.Refine({= maxCalls=0 })[:interval] ##@ == (0:0);
+```
+
+Here the positive square root lies between 1 and 2. The resulting bounds
+[7/5, 13/5] for `s` prove separation from zero, so `0/s` and `s^0` also have
+constant images. The bounds do not give the exact endpoints of `s`.
+`minimumWidth` is `_` when the floor is unknown, zero for a proven singleton,
+and the fixed image width when a positive floor is known.
+
+`domainKnown` records a sufficient construction-time guarantee. Without it,
+a recipe can still be refined or composed, but conversion to a singleton
+funnel is withheld. Division and nonpositive integer powers require
+separation from zero. Refinement always checks the actual operand results.
+In particular, multiplying an unresolved reciprocal by zero returns
+`:unknown` without certification. A later request with a larger budget may
+prove separation and certify the result without changing the recipe.
 
 ## Guard modes and diagnostic undecided values
 
